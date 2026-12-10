@@ -14,13 +14,15 @@ import {
   DropdownMenuTrigger
 } from '~/components/ui/dropdown-menu';
 import { prewarmPdf } from '~/invoice/pdf';
-import { activeBusiness, createDoc, flush, setActiveBusiness, useLoadStore, useStore } from '~/lib/store';
+import { activeBusiness, createDoc, flush, setActiveBusiness, showsSampleBanner, useLoadStore, useStore } from '~/lib/store';
 import type { DocKind } from '~/lib/types';
 import { openSettings, useUi } from '~/lib/ui';
+import { useSkeleton } from '~/lib/use-skeleton';
 import { cn } from '~/lib/utils';
 import { BillfoldMark } from './BillfoldMark';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog } from './ShortcutsDialog';
+import { SampleBanner, StartFreshDialog } from './StartFresh';
 
 const EDITOR_PATHS = ['/', '/invoice-template', '/estimate-template', '/freelance-invoice'];
 
@@ -32,7 +34,11 @@ function isTyping(target: EventTarget | null) {
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   useLoadStore();
-  const accent = useStore((s) => activeBusiness(s.data).accent);
+  const skeleton = useSkeleton();
+  const storedAccent = useStore((s) => activeBusiness(s.data).accent);
+  // A returning visitor's own accent isn't known until their data loads.
+  const accent = skeleton ? config.colors.ink : storedAccent;
+  const banner = useStore((s) => showsSampleBanner(s.data)) && !skeleton;
   const load = useStore((s) => s.load);
   const message = useStore((s) => s.storageMessage);
   const navigate = useNavigate();
@@ -65,9 +71,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [accent]);
 
   useEffect(() => {
-    const newDoc = (kind: DocKind) => {
-      const doc = createDoc(kind);
+    const newDoc = async (kind: DocKind) => {
       if (!onEditor) void navigate({ to: '/' });
+      const doc = await createDoc(kind);
       toast(`New ${kind} ${doc.number}`);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -96,10 +102,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if (mod || e.altKey || isTyping(e.target) || e.defaultPrevented) return;
       if (key === 'n') {
         e.preventDefault();
-        newDoc('invoice');
+        void newDoc('invoice');
       } else if (key === 'e') {
         e.preventDefault();
-        newDoc('estimate');
+        void newDoc('estimate');
       } else if (e.key === '/') {
         e.preventDefault();
         useUi.setState((s) => ({ focusSearch: s.focusSearch + 1 }));
@@ -114,14 +120,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [navigate, onEditor, pathname]);
 
   return (
-    <div style={{ '--ink': accent } as React.CSSProperties} className='min-h-dvh bg-background'>
+    <div
+      // --chrome is the height above the editor, which fills the rest of the window.
+      style={{ '--ink': accent, '--chrome': banner ? '97px' : '52px' } as React.CSSProperties}
+      className='min-h-dvh bg-background'
+    >
       <a
         href='#main'
         className='sr-only z-50 rounded bg-white px-3 py-2 text-sm font-medium focus:not-sr-only focus:fixed focus:top-2 focus:left-2'
       >
         Skip to content
       </a>
-      <TopBar onEditor={onEditor} />
+      <TopBar onEditor={onEditor} skeleton={!!skeleton} />
+      {banner && <SampleBanner />}
       {load === 'unavailable' && (
         <div role='alert' className='border-b border-[#ebc9c6] bg-[#fbefee] px-5 py-2.5 text-[13px] text-[#7a221d]'>
           {message}
@@ -130,18 +141,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div id='main'>{children}</div>
       <ShortcutsDialog />
       <SettingsSheet />
+      <StartFreshDialog />
     </div>
   );
 }
 
-function TopBar({ onEditor }: { onEditor: boolean }) {
+function TopBar({ onEditor, skeleton }: { onEditor: boolean; skeleton: boolean }) {
   const data = useStore((s) => s.data);
   const business = activeBusiness(data);
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   const newDoc = (kind: DocKind) => {
-    createDoc(kind);
+    void createDoc(kind);
     if (!onEditor) void navigate({ to: '/' });
   };
   const tab = (active: boolean) =>
@@ -160,6 +172,9 @@ function TopBar({ onEditor }: { onEditor: boolean }) {
           <span className='font-serif-display text-[21px] leading-none tracking-[-0.01em] max-sm:hidden'>{config.name}</span>
         </Link>
         <span className='h-5 w-px bg-border max-md:hidden' aria-hidden />
+        {skeleton ? (
+          <span className='h-3 w-32 rounded-full bg-[#ebe8e2] max-md:hidden' aria-hidden />
+        ) : (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -185,6 +200,7 @@ function TopBar({ onEditor }: { onEditor: boolean }) {
             <DropdownMenuItem onSelect={() => openSettings('business')}>Manage businesses…</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        )}
         <nav aria-label='Main' className='flex items-center gap-4'>
           <Link to='/' className={tab(onEditor)}>
             Editor

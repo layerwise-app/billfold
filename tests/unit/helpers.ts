@@ -35,6 +35,7 @@ export function doc(partial: Partial<Doc> = {}): Doc {
     payments: [],
     sourceEstimateId: null,
     convertedInvoiceId: null,
+    frozen: null,
     createdAt: '2026-01-10T00:00:00.000Z',
     updatedAt: '2026-01-10T00:00:00.000Z',
     ...partial

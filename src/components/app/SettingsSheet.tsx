@@ -168,7 +168,15 @@ function BusinessTab() {
         <div className='grid grid-cols-2 gap-3'>
           <LabeledInput label='Email' value={business.email} onChange={(email) => set({ email })} />
           <LabeledInput label='Phone' value={business.phone} onChange={(phone) => set({ phone })} />
-          <LabeledInput label='Website' value={business.website} onChange={(website) => set({ website })} />
+          <LabeledInput label='Website' className='col-span-2' value={business.website} onChange={(website) => set({ website })} />
+          <LabeledInput
+            label='Tax ID label'
+            value={business.taxIdLabel}
+            onChange={(taxIdLabel) => set({ taxIdLabel })}
+            placeholder='EIN, VAT no., ABN'
+            maxLength={24}
+            hint='Printed as typed, in every language.'
+          />
           <LabeledInput label='Tax ID' value={business.taxId} onChange={(taxId) => set({ taxId })} />
         </div>
         <AccentPicker value={business.accent} onChange={(accent) => set({ accent })} />
@@ -241,7 +249,18 @@ function BusinessTab() {
           />
         </div>
         <LabeledTextarea label='Default notes' value={business.notes} onChange={(notes) => set({ notes })} />
-        <LabeledTextarea label='Default terms' value={business.termsText} onChange={(termsText) => set({ termsText })} />
+        <LabeledTextarea
+          label='Default invoice terms'
+          value={business.termsText}
+          onChange={(termsText) => set({ termsText })}
+          hint='Late fees, usage rights, and the like.'
+        />
+        <LabeledTextarea
+          label='Default estimate terms'
+          value={business.estimateTermsText}
+          onChange={(estimateTermsText) => set({ estimateTermsText })}
+          hint='Estimates have no due date: how long prices hold, deposits, revisions.'
+        />
         <p className='text-[12px] text-muted-foreground'>The default currency is also the one the invoice overview totals in.</p>
       </section>
 
@@ -328,7 +347,14 @@ function ClientsTab() {
                     <div className='col-span-2'>
                       <LabeledTextarea label='Address' value={c.address} onChange={(address) => upsertClient({ ...c, address })} />
                     </div>
-                    <LabeledInput label='Email' value={c.email} onChange={(email) => upsertClient({ ...c, email })} />
+                    <LabeledInput label='Email' className='col-span-2' value={c.email} onChange={(email) => upsertClient({ ...c, email })} />
+                    <LabeledInput
+                      label='Tax ID label'
+                      value={c.taxIdLabel}
+                      placeholder='VAT no., NIF, ABN'
+                      maxLength={24}
+                      onChange={(taxIdLabel) => upsertClient({ ...c, taxIdLabel })}
+                    />
                     <LabeledInput label='Tax ID' value={c.taxId} onChange={(taxId) => upsertClient({ ...c, taxId })} />
                     <Field label='Invoice language'>
                       <NativeSelect value={c.language} onChange={(v) => upsertClient({ ...c, language: v as Client['language'] })}>
@@ -396,7 +422,7 @@ function ServicesTab() {
         <Empty title='No saved services' body='Save the things you bill often, with a unit and a rate.' />
       ) : (
         <div className='rounded-[6px] bg-white ring-1 ring-border'>
-          <div className='grid grid-cols-[minmax(0,1fr)_72px_92px_28px] gap-2 border-b border-[var(--hairline)] px-3 py-2 text-[11px] font-semibold tracking-[0.06em] text-muted-foreground uppercase'>
+          <div className='grid grid-cols-[minmax(0,1fr)_72px_92px_28px] gap-2 border-b border-[var(--hairline)] px-3 py-2 text-[11px] font-semibold tracking-[0.06em] text-muted-foreground uppercase max-sm:hidden'>
             <span>Service</span>
             <span>Unit</span>
             <span className='text-right'>Rate</span>
@@ -404,13 +430,30 @@ function ServicesTab() {
           </div>
           <ul>
             {services.map((s, i) => (
-              <li key={s.id} className='grid grid-cols-[minmax(0,1fr)_72px_92px_28px] items-center gap-2 border-b border-[var(--hairline)] px-3 py-2 last:border-0'>
-                <TextInput aria-label={`Service ${i + 1} name`} value={s.name} onChange={(e) => set(s, { name: e.target.value })} />
-                <TextInput aria-label={`Service ${i + 1} unit`} value={s.unit} onChange={(e) => set(s, { unit: e.target.value })} />
+              // Phones: the name on its own row (with delete), unit and rate below.
+              <li
+                key={s.id}
+                className='grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_28px] items-center gap-2 border-b border-[var(--hairline)] px-3 py-2 last:border-0 sm:grid-cols-[minmax(0,1fr)_72px_92px_28px]'
+              >
+                <TextInput
+                  aria-label={`Service ${i + 1} name`}
+                  placeholder='Service name'
+                  className='max-sm:col-span-2'
+                  value={s.name}
+                  onChange={(e) => set(s, { name: e.target.value })}
+                />
+                <TextInput
+                  aria-label={`Service ${i + 1} unit`}
+                  placeholder='Unit'
+                  className='max-sm:row-start-2'
+                  value={s.unit}
+                  onChange={(e) => set(s, { unit: e.target.value })}
+                />
                 <TextInput
                   aria-label={`Service ${i + 1} rate`}
+                  placeholder='Rate'
                   inputMode='decimal'
-                  className='text-right tabular-nums'
+                  className='text-right tabular-nums max-sm:row-start-2'
                   value={s.rate}
                   onChange={(e) => set(s, { rate: e.target.value })}
                 />
@@ -418,7 +461,7 @@ function ServicesTab() {
                   type='button'
                   aria-label={`Delete ${s.name || 'service'}`}
                   onClick={() => deleteService(s.id)}
-                  className='flex size-7 items-center justify-center rounded-[4px] text-[#8a857d] hover:bg-muted hover:text-destructive'
+                  className='flex size-7 items-center justify-center rounded-[4px] text-[#8a857d] hover:bg-muted hover:text-destructive max-sm:col-start-3 max-sm:row-start-1'
                 >
                   <Trash2 className='size-3.5' aria-hidden />
                 </button>
@@ -450,8 +493,12 @@ function DataTab() {
   const fileRef = useRef<HTMLInputElement>(null);
   const [incoming, setIncoming] = useState<{ name: string; data: Dataset } | null>(null);
   const [mode, setMode] = useState<ImportMode>('merge');
+  const [renumber, setRenumber] = useState(true);
   const [error, setError] = useState('');
-  const diff = useMemo(() => (incoming ? diffImport(data, incoming.data, mode) : null), [data, incoming, mode]);
+  const diff = useMemo(
+    () => (incoming ? diffImport(data, incoming.data, mode, { renumber }) : null),
+    [data, incoming, mode, renumber]
+  );
   const stamp = todayISO();
 
   return (
@@ -547,11 +594,37 @@ function DataTab() {
               ]}
             />
             <DiffTable diff={diff} mode={mode} />
+            {mode === 'merge' && diff.collisions.length > 0 && (
+              <div className='flex flex-col gap-2 rounded-[5px] bg-[#fdf6e7] px-3 py-2.5 text-[13px] text-[#5c4300]'>
+                <p>
+                  {diff.collisions.length === 1 ? 'One document in the backup has' : `${diff.collisions.length} documents in the backup have`}{' '}
+                  a number already used here by a different document.
+                </p>
+                <ul className='flex flex-col gap-0.5 tabular-nums'>
+                  {diff.collisions.slice(0, 6).map((c) => (
+                    <li key={c.id}>
+                      {c.kind === 'invoice' ? 'Invoice' : 'Estimate'} {c.number}
+                      {renumber && <> → {c.renumberTo}</>}
+                    </li>
+                  ))}
+                  {diff.collisions.length > 6 && <li>and {diff.collisions.length - 6} more</li>}
+                </ul>
+                <label className='flex items-center gap-2 font-medium'>
+                  <input
+                    type='checkbox'
+                    checked={renumber}
+                    onChange={(e) => setRenumber(e.target.checked)}
+                    className='size-3.5 accent-[var(--ink)]'
+                  />
+                  Give the incoming ones the next free numbers
+                </label>
+              </div>
+            )}
             <div className='flex gap-2'>
               <button
                 type='button'
                 onClick={async () => {
-                  await importDataset(incoming.data, mode);
+                  await importDataset(incoming.data, mode, { renumber });
                   setIncoming(null);
                   toast.success(mode === 'replace' ? 'Backup restored' : 'Backup merged');
                 }}
@@ -566,45 +639,80 @@ function DataTab() {
           </div>
         )}
       </section>
+
+      <section aria-labelledby='data-fresh' className='flex flex-col gap-2'>
+        <SectionTitle id='data-fresh'>Start fresh</SectionTitle>
+        <p className='text-[13.5px] leading-relaxed text-[#3d3a35]'>
+          Removes every business, client, service, invoice, and estimate on this device, including the sample, and leaves one empty business with
+          numbering from 001.
+        </p>
+        <button
+          type='button'
+          onClick={() => useUi.setState({ startFreshOpen: true })}
+          className='h-8 w-fit rounded-[6px] border border-[#e3c4c1] bg-white px-3 text-[13px] font-medium text-destructive hover:bg-[#fbefee]'
+        >
+          Start fresh…
+        </button>
+      </section>
     </div>
   );
 }
 
+const DIFF_NAMES = { businesses: 'Businesses', clients: 'Clients', services: 'Services', docs: 'Invoices and estimates' } as const;
+
 function DiffTable({ diff, mode }: { diff: ImportDiff; mode: ImportMode }) {
-  const names: Record<keyof ImportDiff, string> = { businesses: 'Businesses', clients: 'Clients', services: 'Services', docs: 'Invoices and estimates' };
-  const nothing = Object.values(diff).every((d) => !d.added.length && !d.updated.length && !d.removed.length);
-  if (nothing) return <p className='text-[13px] text-muted-foreground'>This backup matches what’s here. Nothing would change.</p>;
+  const keys = Object.keys(DIFF_NAMES) as (keyof typeof DIFF_NAMES)[];
+  const nothing = keys.every((k) => !diff[k].added.length && !diff[k].updated.length && !diff[k].removed.length);
+  const anyKept = mode === 'merge' && keys.some((k) => diff[k].kept.length > 0);
+  if (nothing && !anyKept) return <p className='text-[13px] text-muted-foreground'>This backup matches what’s here. Nothing would change.</p>;
   return (
-    <table className='w-full text-[13px]'>
-      <caption className='sr-only'>What will change</caption>
-      <thead>
-        <tr className='text-left text-[11px] tracking-[0.06em] text-muted-foreground uppercase'>
-          <th className='py-1 font-semibold'>What changes</th>
-          <th className='py-1 text-right font-semibold'>New</th>
-          <th className='py-1 text-right font-semibold'>Updated</th>
-          {mode === 'replace' && <th className='py-1 text-right font-semibold'>Removed</th>}
-          <th className='py-1 text-right font-semibold'>Same</th>
-        </tr>
-      </thead>
-      <tbody>
-        {(Object.keys(names) as (keyof ImportDiff)[]).map((k) => {
-          const d = diff[k];
-          const detail = [...d.added.map((x) => `+ ${x}`), ...d.updated.map((x) => `~ ${x}`), ...d.removed.map((x) => `− ${x}`)].slice(0, 6);
-          return (
-            <tr key={k} className='border-t border-[var(--hairline)] align-top'>
-              <td className='py-1.5 pr-2'>
-                {names[k]}
-                {detail.length > 0 && <span className='block truncate text-[12px] text-muted-foreground'>{detail.join(', ')}</span>}
-              </td>
-              <td className='py-1.5 text-right tabular-nums'>{d.added.length}</td>
-              <td className='py-1.5 text-right tabular-nums'>{d.updated.length}</td>
-              {mode === 'replace' && <td className={cn('py-1.5 text-right tabular-nums', d.removed.length && 'text-destructive')}>{d.removed.length}</td>}
-              <td className='py-1.5 text-right text-muted-foreground tabular-nums'>{d.unchanged}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <div className='flex flex-col gap-2'>
+      <table className='w-full text-[13px]'>
+        <caption className='sr-only'>What will change</caption>
+        <thead>
+          <tr className='text-left text-[11px] tracking-[0.06em] text-muted-foreground uppercase'>
+            <th className='py-1 font-semibold'>What changes</th>
+            <th className='py-1 text-right font-semibold'>New</th>
+            <th className='py-1 text-right font-semibold'>Updated</th>
+            {mode === 'replace' && <th className='py-1 text-right font-semibold'>Removed</th>}
+            {mode === 'merge' && <th className='py-1 text-right font-semibold'>Kept</th>}
+            <th className='py-1 text-right font-semibold'>Same</th>
+          </tr>
+        </thead>
+        <tbody>
+          {keys.map((k) => {
+            const d = diff[k];
+            const detail = [
+              ...d.added.map((x) => `+ ${x}`),
+              ...d.updated.map((x) => `~ ${x}`),
+              ...d.removed.map((x) => `− ${x}`),
+              ...(mode === 'merge' ? d.kept.map((x) => `= ${x}`) : [])
+            ].slice(0, 6);
+            return (
+              <tr key={k} className='border-t border-[var(--hairline)] align-top'>
+                <td className='py-1.5 pr-2'>
+                  {DIFF_NAMES[k]}
+                  {detail.length > 0 && <span className='block truncate text-[12px] text-muted-foreground'>{detail.join(', ')}</span>}
+                </td>
+                <td className='py-1.5 text-right tabular-nums'>{d.added.length}</td>
+                <td className='py-1.5 text-right tabular-nums'>{d.updated.length}</td>
+                {mode === 'replace' && (
+                  <td className={cn('py-1.5 text-right tabular-nums', d.removed.length && 'text-destructive')}>{d.removed.length}</td>
+                )}
+                {mode === 'merge' && <td className='py-1.5 text-right tabular-nums'>{d.kept.length}</td>}
+                <td className='py-1.5 text-right text-muted-foreground tabular-nums'>{d.unchanged}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {mode === 'merge' && (
+        <p className='text-[12px] text-muted-foreground'>
+          Where both have the same record, the one edited last wins: “Updated” takes the backup’s newer copy, “Kept” keeps the newer
+          copy here.
+        </p>
+      )}
+    </div>
   );
 }
 

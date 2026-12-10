@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import { applyImport, diffImport, exportBackup, invoicesToCsv, parseBackup, BackupError } from '~/lib/backup';
 import { loadDataset, writeDataset } from '~/lib/db';
+import { createDoc } from '~/lib/docs';
 import { createSampleData } from '~/lib/seed';
 
 const today = '2026-12-10';
@@ -31,6 +32,7 @@ describe('backup', () => {
     const current = createSampleData(today);
     const incoming = structuredClone(current);
     incoming.clients[0].name = 'Halcyon Tea Company';
+    incoming.clients[0].updatedAt = '2026-12-11T00:00:00.000Z';
     incoming.docs = incoming.docs.filter((d) => d.id !== 'ff-inv-01');
     incoming.services.push({ ...incoming.services[0], id: 'svc-new', name: 'Type design' });
 
@@ -73,5 +75,56 @@ describe('backup', () => {
     expect(lines[0]).toContain('Number,Status');
     expect(csv).toContain('Overdue');
     expect(csv).toContain(data.businesses[0].name);
+  });
+});
+
+describe('merge import', () => {
+  it('keeps whichever copy was edited last', () => {
+    const current = createSampleData(today);
+    const incoming = structuredClone(current);
+    const local = current.clients[0];
+    // Newer here: kept. Newer in the backup: taken.
+    current.clients[0] = { ...local, name: 'Halcyon (renamed here)', updatedAt: '2026-12-11T10:00:00.000Z' };
+    incoming.clients[0] = { ...local, name: 'Halcyon (renamed there)', updatedAt: '2026-12-11T09:00:00.000Z' };
+    incoming.clients[1] = { ...incoming.clients[1], name: 'Renamed there', updatedAt: '2026-12-11T09:00:00.000Z' };
+    const diff = diffImport(current, incoming, 'merge');
+    expect(diff.clients.kept).toEqual(['Halcyon (renamed here)']);
+    expect(diff.clients.updated).toEqual(['Renamed there']);
+    const merged = applyImport(current, incoming, 'merge');
+    expect(merged.clients.find((c) => c.id === local.id)!.name).toBe('Halcyon (renamed here)');
+    expect(merged.clients.find((c) => c.id === incoming.clients[1].id)!.name).toBe('Renamed there');
+  });
+
+  it('flags documents numbered the same on two devices and renumbers the incoming one', () => {
+    const base = createSampleData(today);
+    const deviceA = structuredClone(base);
+    const deviceB = structuredClone(base);
+    const a = createDoc(deviceA, 'invoice', today).doc;
+    const b = createDoc(deviceB, 'invoice', today).doc;
+    expect(a.number).toBe('FF-2026-013');
+    expect(b.number).toBe('FF-2026-013');
+    deviceA.docs.push(a);
+    deviceB.docs.push(b);
+
+    const diff = diffImport(deviceA, deviceB, 'merge');
+    expect(diff.collisions).toEqual([{ id: b.id, kind: 'invoice', number: 'FF-2026-013', renumberTo: 'FF-2026-014' }]);
+    const merged = applyImport(deviceA, deviceB, 'merge');
+    const numbers = merged.docs.filter((d) => d.kind === 'invoice').map((d) => d.number);
+    expect(new Set(numbers).size).toBe(numbers.length);
+    expect(merged.docs.find((d) => d.id === b.id)!.number).toBe('FF-2026-014');
+    // The next number continues after both.
+    expect(createDoc(merged, 'invoice', today).doc.number).toBe('FF-2026-015');
+    // Without renumbering, both keep FF-2026-013 (the editor flags the duplicate).
+    const kept = applyImport(deviceA, deviceB, 'merge', { renumber: false });
+    expect(kept.docs.filter((d) => d.number === 'FF-2026-013')).toHaveLength(2);
+  });
+
+  it('CSV shows a sent invoice’s client and business as sent', () => {
+    const data = createSampleData(today);
+    const renamed = { ...data, businesses: [{ ...data.businesses[0], name: 'Renamed Studio' }] };
+    const csv = invoicesToCsv(renamed, today);
+    const paid = csv.split('\r\n').find((l) => l.startsWith('FF-2026-001'))!;
+    expect(paid).toContain(data.businesses[0].name);
+    expect(paid).not.toContain('Renamed Studio');
   });
 });

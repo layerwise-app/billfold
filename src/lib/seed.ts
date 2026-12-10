@@ -4,6 +4,7 @@
  * the sample always spans the last six months. Replace this file to ship a
  * different sample (see the README).
  */
+import { normalizeDataset } from '~/lib/parties';
 import { config } from '~/billfold.config';
 import type { LanguageCode, LayoutId } from '~/billfold.config';
 import { computeTotals } from '~/lib/calc';
@@ -49,6 +50,7 @@ export function createSampleData(today: ISODate): Dataset {
     phone: '(503) 555-0148',
     address: '1127 SE Alder Street, Studio 4\nPortland, OR 97214',
     taxId: '93-4417206',
+    taxIdLabel: 'EIN',
     website: 'fernandfathom.studio',
     logo: { dataUrl: sampleLogoDataUrl, width: 240, height: 240 },
     accent: '#1f4b43',
@@ -63,6 +65,8 @@ export function createSampleData(today: ISODate): Dataset {
     notes: 'Thank you. It is a pleasure making things with you.',
     termsText:
       'A late fee of 1.5% per month applies to balances unpaid 15 days after the due date. Final files are released on payment in full.',
+    estimateTermsText:
+      'Prices hold for the period above. On acceptance we invoice half to begin and the rest on delivery. Two rounds of revisions are included.',
     createdAt: created,
     updatedAt: created
   };
@@ -75,8 +79,9 @@ export function createSampleData(today: ISODate): Dataset {
     address: string,
     language: LanguageCode,
     currency: string,
-    taxId = ''
-  ): Client => ({ id, name, contact, email, address, taxId, language, currency, createdAt: created, updatedAt: created });
+    taxId = '',
+    taxIdLabel = 'Tax ID'
+  ): Client => ({ id, name, contact, email, address, taxId, taxIdLabel, language, currency, createdAt: created, updatedAt: created });
 
   const clients: Client[] = [
     client(
@@ -105,7 +110,8 @@ export function createSampleData(today: ISODate): Dataset {
       'Calle de Fuencarral 96, 2.º\n28004 Madrid\nEspaña',
       'es',
       'EUR',
-      'X4471220K'
+      'X4471220K',
+      'NIF'
     ),
     client(
       'cl-copperline',
@@ -413,22 +419,24 @@ export function createSampleData(today: ISODate): Dataset {
       discount: s.discount ?? noDiscount,
       shipping: s.shipping ?? 0,
       notes: s.notes ?? (cl.language === 'en' ? business.notes : ''),
-      termsText: cl.language === 'en' ? business.termsText : '',
+      termsText: cl.language !== 'en' ? '' : (s.kind ?? 'invoice') === 'estimate' ? business.estimateTermsText : business.termsText,
       payments: s.payments ?? [],
       sourceEstimateId: s.sourceEstimateId ?? null,
       convertedInvoiceId: s.convertedInvoiceId ?? null,
+      frozen: null,
       createdAt: stamp(issueDate),
       updatedAt: stamp(issueDate)
     };
   });
 
-  return {
+  // Sent, paid, and void documents keep the details they were sent with.
+  return normalizeDataset({
     businesses: [business],
     clients,
     services,
     docs,
     settings: { activeBusinessId: business.id, currentDocId: SAMPLE_CURRENT_DOC_ID, counters }
-  };
+  });
 }
 
 /** A blank business for "Add business" and for a fresh start. */
@@ -440,6 +448,7 @@ export function blankBusiness(id: string, now: string): Business {
     phone: '',
     address: '',
     taxId: '',
+    taxIdLabel: 'Tax ID',
     website: '',
     logo: null,
     accent: config.colors.ink,
@@ -452,6 +461,7 @@ export function blankBusiness(id: string, now: string): Business {
     terms: config.defaults.terms,
     notes: '',
     termsText: '',
+    estimateTermsText: '',
     createdAt: now,
     updatedAt: now
   };

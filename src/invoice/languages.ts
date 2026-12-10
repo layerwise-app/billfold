@@ -33,7 +33,8 @@ export interface InvoiceLabels {
   notes: string;
   termsHeading: string;
   payment: string;
-  taxId: string;
+  /** An overpayment carried as a credit. */
+  credit: string;
   page: (n: number, of: number) => string;
   continued: string;
   dueOn: (date: string) => string;
@@ -73,7 +74,7 @@ export const invoiceLabels: Record<LanguageCode, InvoiceLabels> = {
     notes: 'Notes',
     termsHeading: 'Terms',
     payment: 'Payment',
-    taxId: 'Tax ID',
+    credit: 'Credit',
     page: (n, of) => `Page ${n} of ${of}`,
     continued: 'continued',
     dueOn: (d) => `Due ${d}`,
@@ -111,7 +112,7 @@ export const invoiceLabels: Record<LanguageCode, InvoiceLabels> = {
     notes: 'Notas',
     termsHeading: 'Condiciones',
     payment: 'Forma de pago',
-    taxId: 'NIF',
+    credit: 'Saldo a favor',
     page: (n, of) => `Página ${n} de ${of}`,
     continued: 'continuación',
     dueOn: (d) => `Vence el ${d}`,
@@ -149,7 +150,7 @@ export const invoiceLabels: Record<LanguageCode, InvoiceLabels> = {
     notes: 'Notes',
     termsHeading: 'Conditions',
     payment: 'Règlement',
-    taxId: 'N° de TVA',
+    credit: 'Avoir',
     page: (n, of) => `Page ${n} sur ${of}`,
     continued: 'suite',
     dueOn: (d) => `À régler avant le ${d}`,
@@ -187,7 +188,7 @@ export const invoiceLabels: Record<LanguageCode, InvoiceLabels> = {
     notes: 'Hinweise',
     termsHeading: 'Bedingungen',
     payment: 'Zahlung',
-    taxId: 'USt-IdNr.',
+    credit: 'Guthaben',
     page: (n, of) => `Seite ${n} von ${of}`,
     continued: 'Fortsetzung',
     dueOn: (d) => `Fällig am ${d}`,
@@ -225,7 +226,7 @@ export const invoiceLabels: Record<LanguageCode, InvoiceLabels> = {
     notes: 'Observações',
     termsHeading: 'Condições',
     payment: 'Pagamento',
-    taxId: 'CNPJ/NIF',
+    credit: 'Crédito',
     page: (n, of) => `Página ${n} de ${of}`,
     continued: 'continuação',
     dueOn: (d) => `Vence em ${d}`,

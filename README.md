@@ -143,9 +143,15 @@ dates relative to today so it always has recent, overdue, and paid invoices.
    ids in step if you rename them.
 5. Update the sample checks in `tests/unit/docs.test.ts`, then run `pnpm test`.
 
+6. Re-render the share images, which show the sample invoice: start the app
+   (`pnpm dev`) and run `BASE_URL=http://localhost:5173 pnpm og`. It writes
+   `public/og/*.png` from a fresh browser profile, so they show the new sample.
+
 The sample is written to IndexedDB on a visitor's first visit only. To see your
-change in a browser that has visited before, clear the site's data (or use a
-private window).
+change in a browser that has visited before, use "Start fresh" (Settings →
+Backup) and reload, clear the site's data, or use a private window. Visitors
+can replace the sample with one empty business from the first-run banner or
+from Settings → Backup.
 
 ## Required by Layerwise
 
@@ -162,11 +168,21 @@ binding is present and that no code uses it.
   email. A browser
   test records every request while editing and fails if any carries invoice
   data.
-- Data is written to IndexedDB as you type. If the browser blocks storage (some
+- Data is written to IndexedDB as you type, at once when you leave a field,
+  and before the page is hidden or closed. If the browser blocks storage (some
   private modes), a banner says so and the editor keeps working in memory.
+- Several tabs can be open at once. Each tells the others what it saved
+  (BroadcastChannel), saves only the fields it changed on top of what is
+  stored, and takes new numbers inside one IndexedDB transaction, so two tabs
+  never get the same number.
+- One cookie, `billfold_returning`, holds the paper size of the open document
+  (`letter` or `a4`) and nothing else. It tells the server to render a neutral
+  skeleton instead of the sample for a visitor who has their own data.
 - Settings → Backup downloads everything as JSON and restores it, either
   replacing the data on the device or merging into it, after showing what will
-  change. The overview exports invoices as CSV.
+  change. A merge keeps whichever copy of a record was edited last, and offers
+  to renumber incoming documents whose number is already used here. The
+  overview exports invoices as CSV.
 - The service worker caches the pages, scripts, fonts, and PDF worker, so the
   app (including PDF export) works offline after the first visit.
 
@@ -178,6 +194,14 @@ binding is present and that no code uses it.
 - **Money is integer minor units.** Line amounts round half to even; percentage
   discounts are spread across lines by largest remainder; inclusive taxes are
   extracted from the gross (`amount × rate / (1 + total inclusive rate)`).
+- **Sent documents keep their details.** A draft follows the business and
+  client as they are now; once it is sent (any status past draft) it keeps a
+  copy of both, so renaming the business or editing a client never changes an
+  invoice already sent. "Use current details" in the editor updates the copy.
+- **Tax ID labels are typed, not translated.** Each business and client has
+  its own label (EIN, VAT no., ABN…), printed as typed in every language.
+- **Overpayments become a credit.** The invoice prints the amount paid and a
+  credit for the excess; the balance never goes below zero.
 - **Overdue is derived.** A sent or partially paid invoice past its due date
   with a balance shows as overdue; you never set it.
 - **Numbers never repeat.** Each business keeps counters per pattern; a number

@@ -34,7 +34,10 @@ export interface Totals {
   shipping: number;
   total: number;
   paid: number;
+  /** What is still owed; never negative. */
   balance: number;
+  /** Paid beyond the total (an overpayment), shown as a credit; never negative. */
+  credit: number;
 }
 
 const MILLION = 1_000_000n;
@@ -115,7 +118,8 @@ export function computeTotals(doc: TotalsInput): Totals {
     shipping,
     total,
     paid,
-    balance: total - paid
+    balance: Math.max(0, total - paid),
+    credit: Math.max(0, paid - Math.max(0, total))
   };
 }
 

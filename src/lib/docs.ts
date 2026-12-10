@@ -6,6 +6,8 @@ import { currencyDecimals } from '~/billfold.config';
 import { addDays, daysBetween, dueDateFor } from '~/lib/dates';
 import { convertMinorDecimals } from '~/lib/money';
 import { bumpCounterFor, nextDocNumber } from '~/lib/numbering';
+import { syncFrozen } from '~/lib/parties';
+import { blankBusiness } from '~/lib/seed';
 import type { Business, Client, Dataset, Doc, DocKind, ISODate, LineItem } from '~/lib/types';
 
 export function newId(prefix: string): string {
@@ -73,10 +75,11 @@ export function createDoc(
     discount: { kind: 'none', percent: '', amount: 0 },
     shipping: 0,
     notes: business.notes,
-    termsText: business.termsText,
+    termsText: kind === 'estimate' ? business.estimateTermsText ?? '' : business.termsText,
     payments: [],
     sourceEstimateId: null,
     convertedInvoiceId: null,
+    frozen: null,
     createdAt: now,
     updatedAt: now
   };
@@ -110,6 +113,7 @@ export function duplicateDoc(
     payments: [],
     sourceEstimateId: null,
     convertedInvoiceId: null,
+    frozen: null,
     createdAt: now,
     updatedAt: now
   };
@@ -125,7 +129,7 @@ export function convertEstimate(
   estimate: Doc,
   today: ISODate,
   now = new Date().toISOString()
-): { invoice: Doc; estimate: Doc; counters: Record<string, number>; created: boolean } {
+): { invoice: Doc; estimate: Doc; business?: Business; counters: Record<string, number>; created: boolean } {
   if (estimate.kind !== 'estimate') throw new Error('Only estimates can be converted');
   const existing = estimate.convertedInvoiceId
     ? data.docs.find((d) => d.id === estimate.convertedInvoiceId)
@@ -150,20 +154,17 @@ export function convertEstimate(
       id: newId('it'),
       taxIds: i.taxIds.map((id) => taxMap.get(id)).filter((x): x is string => !!x)
     })),
-    termsText: business.termsText || estimate.termsText,
+    termsText: business.termsText,
     payments: [],
     sourceEstimateId: estimate.id,
     convertedInvoiceId: null,
+    frozen: null,
     createdAt: now,
     updatedAt: now
   };
-  const updatedEstimate: Doc = {
-    ...estimate,
-    status: 'accepted',
-    convertedInvoiceId: invoice.id,
-    updatedAt: now
-  };
-  return { invoice, estimate: updatedEstimate, counters, created: true };
+  const client = estimate.clientId ? data.clients.find((c) => c.id === estimate.clientId) ?? null : null;
+  const accepted = syncFrozen({ ...estimate, status: 'accepted', convertedInvoiceId: invoice.id, updatedAt: now }, business, client);
+  return { invoice, estimate: accepted.doc, business: accepted.business, counters, created: true };
 }
 
 /** Changes a document's currency, keeping amounts' major values. */
@@ -195,4 +196,19 @@ export function bumpCountersForDoc(data: Dataset, doc: Doc): Record<string, numb
   const business = data.businesses.find((b) => b.id === doc.businessId);
   if (!business) return data.settings.counters;
   return bumpCounterFor(doc.number, patternFor(business, doc.kind), doc.issueDate, data.settings.counters, business.id, doc.kind);
+}
+
+/**
+ * An empty start: one blank business, no clients, services, or documents, and
+ * numbering from 001. "Start fresh" replaces the sample with this.
+ */
+export function freshDataset(now = new Date().toISOString()): Dataset {
+  const business = blankBusiness(newId('biz'), now);
+  return {
+    businesses: [business],
+    clients: [],
+    services: [],
+    docs: [],
+    settings: { activeBusinessId: business.id, currentDocId: null, counters: {}, sampleDismissed: true }
+  };
 }

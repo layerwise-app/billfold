@@ -12,6 +12,8 @@ interface UiState {
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   shortcutsOpen: boolean;
+  /** The "Start fresh" confirmation, opened from the first-run banner or Settings → Backup. */
+  startFreshOpen: boolean;
   /** Set when "/" is pressed; the invoice list focuses its search. */
   focusSearch: number;
   editor: EditorActions | null;
@@ -21,6 +23,7 @@ export const useUi = create<UiState>(() => ({
   settingsOpen: false,
   settingsTab: 'business',
   shortcutsOpen: false,
+  startFreshOpen: false,
   focusSearch: 0,
   editor: null
 }));

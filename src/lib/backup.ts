@@ -6,6 +6,8 @@ import { config } from '~/billfold.config';
 import { computeTotals } from '~/lib/calc';
 import { minorToInput } from '~/lib/money';
 import { currencyDecimals } from '~/billfold.config';
+import { bumpCounterFor, nextDocNumber } from '~/lib/numbering';
+import { docBusinessName, docClientName, normalizeDataset } from '~/lib/parties';
 import { displayStatus, STATUS_LABELS } from '~/lib/status';
 import type { Business, Client, Dataset, Doc, ISODate, Service } from '~/lib/types';
 
@@ -79,62 +81,144 @@ export function parseBackup(text: string): Dataset {
     currentDocId: typeof s.currentDocId === 'string' ? s.currentDocId : null,
     counters: isObj(s.counters)
       ? Object.fromEntries(Object.entries(s.counters).filter(([, v]) => typeof v === 'number')) as Record<string, number>
-      : {}
+      : {},
+    ...(s.sampleDismissed === true ? { sampleDismissed: true } : {})
   };
-  return { businesses, clients, services, docs, settings };
+  // Backups from before tax ID labels, estimate terms, and frozen details.
+  return normalizeDataset({ businesses, clients, services, docs, settings });
 }
 
 export type ImportMode = 'replace' | 'merge';
 
+export interface ImportOptions {
+  /**
+   * Merge only: give incoming documents whose number is already used here by
+   * another document the next free number. On by default.
+   */
+  renumber?: boolean;
+}
+
 export interface CollectionDiff {
   added: string[];
+  /** The backup's copy is newer and replaces the one here. */
   updated: string[];
+  /** Merge only: the copy here is newer than the backup's and is kept. */
+  kept: string[];
   unchanged: number;
   removed: string[];
 }
 
-export type ImportDiff = Record<'businesses' | 'clients' | 'services' | 'docs', CollectionDiff>;
-
-const labelOf = (key: keyof ImportDiff, r: { id: string } & Record<string, unknown>) =>
-  key === 'docs' ? String(r.number ?? r.id) : String(r.name || r.id);
-
-/** What importing would do, per collection, with names for the preview. */
-export function diffImport(current: Dataset, incoming: Dataset, mode: ImportMode): ImportDiff {
-  const out = {} as ImportDiff;
-  for (const key of ['businesses', 'clients', 'services', 'docs'] as const) {
-    const cur = new Map<string, { id: string }>(current[key].map((r) => [r.id, r]));
-    const inc = new Map<string, { id: string }>(incoming[key].map((r) => [r.id, r]));
-    const diff: CollectionDiff = { added: [], updated: [], unchanged: 0, removed: [] };
-    for (const [id, r] of inc) {
-      const existing = cur.get(id);
-      if (!existing) diff.added.push(labelOf(key, r as never));
-      else if (JSON.stringify(existing) !== JSON.stringify(r)) diff.updated.push(labelOf(key, r as never));
-      else diff.unchanged += 1;
-    }
-    if (mode === 'replace') for (const [id, r] of cur) if (!inc.has(id)) diff.removed.push(labelOf(key, r as never));
-    out[key] = diff;
-  }
-  return out;
+export interface NumberCollision {
+  /** The incoming document's id. */
+  id: string;
+  kind: Doc['kind'];
+  number: string;
+  /** The number it gets when renumbering. */
+  renumberTo: string;
 }
 
-/** The dataset after importing. Merge keeps local records the backup lacks. */
-export function applyImport(current: Dataset, incoming: Dataset, mode: ImportMode): Dataset {
-  if (mode === 'replace') return structuredClone(incoming);
-  const merge = <T extends { id: string }>(a: T[], b: T[]): T[] => {
+export type ImportDiff = Record<'businesses' | 'clients' | 'services' | 'docs', CollectionDiff> & {
+  /** Merge only: incoming documents whose number another document here already has. */
+  collisions: NumberCollision[];
+};
+
+const COLLECTION_KEYS = ['businesses', 'clients', 'services', 'docs'] as const;
+
+const labelOf = (key: (typeof COLLECTION_KEYS)[number], r: { id: string } & Record<string, unknown>) =>
+  key === 'docs' ? String(r.number ?? r.id) : String(r.name || r.id);
+
+const numberKey = (d: Pick<Doc, 'businessId' | 'kind' | 'number'>) => `${d.businessId}\u0000${d.kind}\u0000${d.number.trim().toLowerCase()}`;
+
+/**
+ * Works out an import: the resulting dataset and what changes. Merge keeps
+ * whichever copy of a record was edited last (by `updatedAt`), keeps local
+ * records the backup lacks, and flags incoming documents whose number is
+ * already taken here; with `renumber` they get the next free number.
+ */
+export function planImport(
+  current: Dataset,
+  incoming: Dataset,
+  mode: ImportMode,
+  options: ImportOptions = {}
+): { data: Dataset; diff: ImportDiff } {
+  const diff = { collisions: [] } as unknown as ImportDiff;
+  for (const key of COLLECTION_KEYS) {
+    const cur = new Map<string, { id: string; updatedAt?: string }>(current[key].map((r) => [r.id, r]));
+    const d: CollectionDiff = { added: [], updated: [], kept: [], unchanged: 0, removed: [] };
+    for (const r of incoming[key] as { id: string; updatedAt?: string }[]) {
+      const existing = cur.get(r.id);
+      if (!existing) d.added.push(labelOf(key, r as never));
+      else if (JSON.stringify(existing) === JSON.stringify(r)) d.unchanged += 1;
+      else if (mode === 'replace' || (r.updatedAt ?? '') > (existing.updatedAt ?? '')) d.updated.push(labelOf(key, r as never));
+      else d.kept.push(labelOf(key, existing as never));
+    }
+    if (mode === 'replace') {
+      const inc = new Set(incoming[key].map((r) => r.id));
+      for (const r of current[key]) if (!inc.has(r.id)) d.removed.push(labelOf(key, r as never));
+    }
+    diff[key] = d;
+  }
+  if (mode === 'replace') return { data: structuredClone(incoming), diff };
+
+  const newer = <T extends { id: string; updatedAt: string }>(a: T[], b: T[]): T[] => {
     const map = new Map(a.map((r) => [r.id, r]));
-    for (const r of b) map.set(r.id, r);
+    for (const r of b) {
+      const here = map.get(r.id);
+      if (!here || r.updatedAt > here.updatedAt) map.set(r.id, r);
+    }
     return [...map.values()];
   };
-  const businesses = merge(current.businesses, incoming.businesses).slice(0, config.limits.businesses);
-  const counters = { ...current.settings.counters };
+  const businesses = newer(current.businesses, incoming.businesses).slice(0, config.limits.businesses);
+  let counters = { ...current.settings.counters };
   for (const [k, v] of Object.entries(incoming.settings.counters)) counters[k] = Math.max(counters[k] ?? 0, v);
-  return structuredClone({
-    businesses,
-    clients: merge(current.clients, incoming.clients),
-    services: merge(current.services, incoming.services),
-    docs: merge(current.docs, incoming.docs),
-    settings: { ...current.settings, counters }
-  });
+
+  // Incoming documents new to this device whose number a local one already has.
+  const localIds = new Set(current.docs.map((d) => d.id));
+  const localNumbers = new Set(current.docs.map(numberKey));
+  let docs = newer(current.docs, incoming.docs);
+  for (const doc of incoming.docs) {
+    if (localIds.has(doc.id) || !localNumbers.has(numberKey(doc))) continue;
+    const business = businesses.find((b) => b.id === doc.businessId);
+    if (!business) continue;
+    const next = nextDocNumber({
+      businessId: business.id,
+      kind: doc.kind,
+      pattern: doc.kind === 'invoice' ? business.invoicePattern : business.estimatePattern,
+      date: doc.issueDate,
+      counters,
+      existing: docs.filter((d) => d.businessId === business.id && d.kind === doc.kind).map((d) => d.number)
+    });
+    diff.collisions.push({ id: doc.id, kind: doc.kind, number: doc.number, renumberTo: next.number });
+    if (options.renumber ?? true) {
+      counters = { ...counters, [next.key]: next.seq };
+      docs = docs.map((d) => (d.id === doc.id ? { ...d, number: next.number } : d));
+    }
+  }
+  // Keep counters past every number now on the device.
+  for (const doc of docs) {
+    const business = businesses.find((b) => b.id === doc.businessId);
+    if (business) counters = bumpCounterFor(doc.number, doc.kind === 'invoice' ? business.invoicePattern : business.estimatePattern, doc.issueDate, counters, business.id, doc.kind);
+  }
+  return {
+    data: structuredClone({
+      businesses,
+      clients: newer(current.clients, incoming.clients),
+      services: newer(current.services, incoming.services),
+      docs,
+      settings: { ...current.settings, counters }
+    }),
+    diff
+  };
+}
+
+/** What importing would do, per collection, with names for the preview. */
+export function diffImport(current: Dataset, incoming: Dataset, mode: ImportMode, options?: ImportOptions): ImportDiff {
+  return planImport(current, incoming, mode, options).diff;
+}
+
+/** The dataset after importing. */
+export function applyImport(current: Dataset, incoming: Dataset, mode: ImportMode, options?: ImportOptions): Dataset {
+  return planImport(current, incoming, mode, options).data;
 }
 
 const csvCell = (v: string | number) => {
@@ -146,8 +230,7 @@ const csvCell = (v: string | number) => {
 
 /** One row per invoice, amounts as plain decimals in each invoice's currency. */
 export function invoicesToCsv(data: Dataset, today: ISODate, docs = data.docs.filter((d) => d.kind === 'invoice')): string {
-  const clients = new Map(data.clients.map((c) => [c.id, c.name]));
-  const businesses = new Map(data.businesses.map((b) => [b.id, b.name]));
+  const clients = new Map(data.clients.map((c) => [c.id, c]));
   const header = [
     'Number',
     'Status',
@@ -175,8 +258,8 @@ export function invoicesToCsv(data: Dataset, today: ISODate, docs = data.docs.fi
       return [
         d.number,
         STATUS_LABELS[displayStatus(d, today, t.balance)],
-        businesses.get(d.businessId) ?? '',
-        (d.clientId && clients.get(d.clientId)) || '',
+        docBusinessName(d, data.businesses),
+        docClientName(d, clients),
         d.issueDate,
         d.dueDate,
         d.poNumber,

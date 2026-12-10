@@ -31,6 +31,7 @@ import {
   activeBusiness,
   convertEstimate,
   createDoc,
+  createFirstDoc,
   deleteDoc,
   duplicateDoc,
   flush,
@@ -38,8 +39,10 @@ import {
   updateDoc,
   useStore
 } from '~/lib/store';
+import type { PaperId } from '~/billfold.config';
 import type { Doc } from '~/lib/types';
 import { openSettings, useUi } from '~/lib/ui';
+import { useSkeleton } from '~/lib/use-skeleton';
 import { cn } from '~/lib/utils';
 import { Segmented } from './fields';
 import { FormPanel } from './FormPanel';
@@ -56,6 +59,7 @@ const FIELD_FALLBACK: Record<string, string> = {
 export function Workspace({ presetDocId, heading, lede }: { presetDocId?: string; heading: string; lede: string }) {
   const load = useStore((s) => s.load);
   const data = useStore((s) => s.data);
+  const skeleton = useSkeleton();
   const applied = useRef(false);
   const [tab, setTab] = useState<'edit' | 'preview'>('edit');
   const [activeField, setActiveField] = useState<string | null>(null);
@@ -82,8 +86,20 @@ export function Workspace({ presetDocId, heading, lede }: { presetDocId?: string
       .filter((d) => d.businessId === biz.id)
       .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0];
     if (latest) openDoc(latest.id);
-    else createDoc('invoice');
+    else void createFirstDoc();
   }, [load, doc]);
+
+  // A newly opened document starts at the top of the form, with its number and client in view.
+  const openId = doc?.id;
+  const shownId = useRef(openId);
+  useEffect(() => {
+    if (!openId || shownId.current === openId) return;
+    const first = shownId.current === undefined;
+    shownId.current = openId;
+    if (first) return;
+    panelRef.current?.scrollTo({ top: 0 });
+    if (window.scrollY > 0) window.scrollTo({ top: 0 });
+  }, [openId]);
 
   const business = doc ? data.businesses.find((b) => b.id === doc.businessId) ?? activeBusiness(data) : null;
   const client = doc?.clientId ? data.clients.find((c) => c.id === doc.clientId) ?? null : null;
@@ -111,12 +127,13 @@ export function Workspace({ presetDocId, heading, lede }: { presetDocId?: string
     });
   }, []);
 
+  if (skeleton) return <WorkspaceSkeleton paper={skeleton} heading={heading} lede={lede} />;
   if (!doc || !business || !sheet) {
-    return <div className='h-[calc(100dvh-52px)] bg-[var(--desk)]' aria-busy='true' />;
+    return <div className='h-[calc(100dvh-var(--chrome,52px))] bg-[var(--desk)]' aria-busy='true' />;
   }
 
   return (
-    <div className='flex flex-col lg:h-[calc(100dvh-52px)] lg:flex-row'>
+    <div className='flex flex-col lg:h-[calc(100dvh-var(--chrome,52px))] lg:flex-row'>
       {/* Mobile switch between the form and the sheet */}
       <div className='sticky top-[52px] z-20 flex border-b border-border bg-background px-4 py-2 lg:hidden'>
         <Segmented
@@ -132,8 +149,11 @@ export function Workspace({ presetDocId, heading, lede }: { presetDocId?: string
       </div>
       <div
         ref={panelRef}
+        data-scroll-pane
+        // `relative` keeps visually hidden and absolutely placed elements
+        // inside this scroll area rather than stretching the page.
         className={cn(
-          'w-full shrink-0 border-border bg-background lg:block lg:w-[420px] lg:overflow-y-auto lg:border-r xl:w-[440px]',
+          'relative w-full shrink-0 border-border bg-background lg:block lg:w-[420px] lg:overflow-y-auto lg:border-r xl:w-[440px]',
           tab === 'edit' ? 'block' : 'hidden'
         )}
         // Until saved data has loaded, edits would be overwritten.
@@ -149,7 +169,7 @@ export function Workspace({ presetDocId, heading, lede }: { presetDocId?: string
       </div>
       <main
         className={cn(
-          'desk-pane min-w-0 flex-1 bg-[var(--desk)] lg:block lg:overflow-y-auto',
+          'desk-pane relative min-w-0 flex-1 bg-[var(--desk)] lg:block lg:overflow-y-auto',
           tab === 'preview' ? 'block' : 'hidden'
         )}
         aria-label={`${doc.kind === 'invoice' ? 'Invoice' : 'Estimate'} preview`}
@@ -189,10 +209,28 @@ function DocToolbar({ doc, sheet }: { doc: Doc; sheet: Sheet }) {
   const kindLabel = doc.kind === 'invoice' ? 'Invoice' : 'Estimate';
   const set = (patch: Partial<Doc>) => updateDoc(doc.id, (d) => ({ ...d, ...patch }));
 
+  // The browser suggests the page title as the PDF's name when printing.
   const print = useCallback(() => {
     void flush();
     window.print();
   }, []);
+  const title = sheet.meta.title;
+  useEffect(() => {
+    let before = document.title;
+    const showDocTitle = () => {
+      before = document.title;
+      document.title = title;
+    };
+    const restore = () => {
+      if (document.title === title) document.title = before;
+    };
+    window.addEventListener('beforeprint', showDocTitle);
+    window.addEventListener('afterprint', restore);
+    return () => {
+      window.removeEventListener('beforeprint', showDocTitle);
+      window.removeEventListener('afterprint', restore);
+    };
+  }, [title]);
 
   const download = useCallback(async () => {
     if (busy) return;
@@ -245,8 +283,8 @@ function DocToolbar({ doc, sheet }: { doc: Doc; sheet: Sheet }) {
           {doc.kind === 'estimate' && !doc.convertedInvoiceId && (
             <button
               type='button'
-              onClick={() => {
-                const inv = convertEstimate(doc.id);
+              onClick={async () => {
+                const inv = await convertEstimate(doc.id);
                 if (inv) toast.success(`Created invoice ${inv.number} from ${doc.number}`);
               }}
               className='h-8 rounded-[6px] border border-[color-mix(in_srgb,var(--ink)_45%,white)] bg-white px-3 text-[13px] font-medium text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--ink)_6%,white)]'
@@ -282,8 +320,8 @@ function DocToolbar({ doc, sheet }: { doc: Doc; sheet: Sheet }) {
             </DropdownMenuTrigger>
             <DropdownMenuContent align='end' className='w-56'>
               <DropdownMenuItem
-                onSelect={() => {
-                  const copy = duplicateDoc(doc.id);
+                onSelect={async () => {
+                  const copy = await duplicateDoc(doc.id);
                   if (copy) toast.success(`Duplicated as ${copy.number}, a new draft dated today`);
                 }}
               >
@@ -299,7 +337,7 @@ function DocToolbar({ doc, sheet }: { doc: Doc; sheet: Sheet }) {
                   <ArrowRightLeft aria-hidden /> Open source estimate
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem onSelect={() => createDoc(doc.kind)}>
+              <DropdownMenuItem onSelect={() => void createDoc(doc.kind)}>
                 <FilePlus2 aria-hidden /> New {kindLabel.toLowerCase()}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -335,6 +373,76 @@ function DocToolbar({ doc, sheet }: { doc: Doc; sheet: Sheet }) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+    </div>
+  );
+}
+
+/**
+ * What a returning visitor sees until their own data loads: the page's
+ * heading, then neutral placeholders shaped like the form and the sheet,
+ * never someone else's (sample) invoice.
+ */
+function WorkspaceSkeleton({ paper, heading, lede }: { paper: PaperId; heading: string; lede: string }) {
+  const size = config.papers[paper];
+  const bar = 'rounded-full bg-[#ebe8e2]';
+  return (
+    <div className='flex flex-col lg:h-[calc(100dvh-var(--chrome,52px))] lg:flex-row' aria-busy='true'>
+      <div className='relative w-full shrink-0 border-border bg-background lg:w-[420px] lg:overflow-hidden lg:border-r xl:w-[440px]'>
+        <div className='border-b border-border px-5 pt-6 pb-5 sm:px-6'>
+          <h1 className='font-serif-display text-[25px] leading-[1.15] tracking-[-0.01em]'>{heading}</h1>
+          <p className='mt-1.5 text-[13px] leading-relaxed text-muted-foreground'>{lede}</p>
+        </div>
+        <p className='sr-only' role='status'>
+          Loading your invoices…
+        </p>
+        {[4, 6, 2].map((rows, s) => (
+          <div key={s} className='border-b border-border px-5 py-5 sm:px-6' aria-hidden>
+            <div className={cn(bar, 'mb-4 h-2.5 w-20')} />
+            <div className='grid grid-cols-2 gap-x-3 gap-y-4'>
+              {Array.from({ length: rows }, (_, i) => (
+                <div key={i} className='flex flex-col gap-1.5'>
+                  <div className={cn(bar, 'h-2 w-16')} />
+                  <div className='h-8 rounded-[5px] border border-[#ebe8e2] bg-white' />
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className='relative min-w-0 flex-1 bg-[var(--desk)] max-lg:hidden' aria-hidden>
+        <div className='flex h-[53px] items-center gap-3 border-b border-[#d9d5ce] px-10'>
+          <div className={cn(bar, 'h-3 w-36 bg-[#e2ded6]')} />
+          <div className='ml-auto h-8 w-64 rounded-[6px] bg-[#e2ded6]' />
+        </div>
+        <div className='px-10 pt-8 pb-16'>
+          <div
+            className='sheet-page mx-auto flex flex-col gap-[3%] bg-white p-[7%]'
+            style={{ width: `${size.width}pt`, maxWidth: '100%', aspectRatio: `${size.width} / ${size.height}` }}
+          >
+            <div className='flex justify-between'>
+              <div className={cn(bar, 'h-4 w-1/4')} />
+              <div className={cn(bar, 'h-4 w-1/5')} />
+            </div>
+            <div className='mt-[4%] flex flex-col gap-2'>
+              <div className={cn(bar, 'h-2 w-1/3')} />
+              <div className={cn(bar, 'h-2 w-1/4')} />
+              <div className={cn(bar, 'h-2 w-1/5')} />
+            </div>
+            <div className='mt-[6%] flex flex-col gap-3'>
+              {Array.from({ length: 4 }, (_, i) => (
+                <div key={i} className='flex justify-between border-b border-[#f0ede8] pb-3'>
+                  <div className={cn(bar, 'h-2 w-2/5')} />
+                  <div className={cn(bar, 'h-2 w-[12%]')} />
+                </div>
+              ))}
+            </div>
+            <div className='mt-[2%] ml-auto flex w-1/3 flex-col gap-2'>
+              <div className={cn(bar, 'h-2')} />
+              <div className={cn(bar, 'h-3')} />
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

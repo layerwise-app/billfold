@@ -1,24 +1,43 @@
 /**
  * App state. The whole dataset lives in memory and every change is written
- * through to IndexedDB (debounced while typing; Cmd/Ctrl-S writes at once).
- * The server renders the sample data, so the first paint is the real editor.
+ * through to IndexedDB (debounced while typing; Cmd/Ctrl-S, leaving a field,
+ * and hiding or leaving the page write at once). The server renders the
+ * sample data, so the first paint is the real editor.
+ *
+ * Several tabs can be open. Each tab tells the others what it stored over a
+ * BroadcastChannel, writes merge field by field with what is stored, and new
+ * numbers are taken in one IndexedDB transaction (see db.ts and sync.ts).
  */
 import { useEffect, useSyncExternalStore } from 'react';
 import { createStore } from 'zustand/vanilla';
 import { config } from '~/billfold.config';
-import { applyImport, type ImportMode } from '~/lib/backup';
+import { applyImport, type ImportMode, type ImportOptions } from '~/lib/backup';
 import { computeTotals } from '~/lib/calc';
-import { applyWrites, loadDataset, writeDataset, type Collection } from '~/lib/db';
+import {
+  applyWrites,
+  loadDataset,
+  numberingTransaction,
+  writeDataset,
+  writeNow,
+  type AnyRecord,
+  type Collection,
+  type Write,
+  type Written
+} from '~/lib/db';
 import {
   bumpCountersForDoc,
   convertEstimate as convertEstimatePure,
   createDoc as createDocPure,
   duplicateDoc as duplicateDocPure,
+  freshDataset,
   newId
 } from '~/lib/docs';
 import { todayISO } from '~/lib/dates';
-import { blankBusiness, createSampleData } from '~/lib/seed';
-import type { Business, Client, Dataset, Doc, DocKind, ISODate, Payment, Service } from '~/lib/types';
+import { archiveLogo, normalizeDataset, syncFrozen } from '~/lib/parties';
+import { setReturningCookie } from '~/lib/returning';
+import { blankBusiness, createSampleData, SAMPLE_BUSINESS_ID } from '~/lib/seed';
+import { maxCounters, mergeRecord } from '~/lib/sync';
+import type { Business, Client, Dataset, Doc, DocKind, ISODate, Payment, Service, Settings } from '~/lib/types';
 
 export type LoadState = 'loading' | 'ready' | 'unavailable';
 
@@ -75,6 +94,10 @@ const nowIso = () => new Date().toISOString();
 
 // ─── Write-through persistence ──────────────────────────────────────────────
 
+const keyOf = (store: Collection, id: string) => `${store}:${id}`;
+
+/** The last stored copy of each record this tab knows about. */
+const baseline = new Map<string, AnyRecord>();
 const pendingPuts = new Map<string, { store: Collection; id: string }>();
 const pendingDeletes = new Map<string, { store: Collection; id: string }>();
 let pendingSettings = false;
@@ -88,57 +111,231 @@ function schedule(delay = 400) {
 }
 
 function queuePut(store: Collection, id: string) {
-  pendingDeletes.delete(`${store}:${id}`);
-  pendingPuts.set(`${store}:${id}`, { store, id });
+  pendingDeletes.delete(keyOf(store, id));
+  pendingPuts.set(keyOf(store, id), { store, id });
 }
 function queueDelete(store: Collection, id: string) {
-  pendingPuts.delete(`${store}:${id}`);
-  pendingDeletes.set(`${store}:${id}`, { store, id });
+  pendingPuts.delete(keyOf(store, id));
+  pendingDeletes.set(keyOf(store, id), { store, id });
 }
 
-/** Writes everything pending now. */
-export async function flush(): Promise<void> {
+function findRecord(data: Dataset, store: Collection, id: string): AnyRecord | undefined {
+  return (data[store] as AnyRecord[]).find((r) => r.id === id);
+}
+
+/** Takes everything pending, with each record's current value and baseline. */
+function takePending(): Write | null {
   if (timer) clearTimeout(timer);
   timer = null;
-  if (get().load !== 'ready') return;
+  if (!pendingPuts.size && !pendingDeletes.size && !pendingSettings) return null;
   const data = get().data;
-  const puts = [...pendingPuts.values()]
-    .map(({ store, id }) => ({ store, value: (data[store] as { id: string }[]).find((r) => r.id === id) }))
-    .filter((p): p is { store: Collection; value: Business } => !!p.value);
-  const deletes = [...pendingDeletes.values()];
-  const settings = pendingSettings ? data.settings : undefined;
+  const puts: Write['puts'] = [];
+  for (const { store, id } of pendingPuts.values()) {
+    const value = findRecord(data, store, id);
+    if (value) puts.push({ store, value, base: baseline.get(keyOf(store, id)) });
+  }
+  const w: Write = { puts, deletes: [...pendingDeletes.values()], settings: pendingSettings ? data.settings : undefined };
   pendingPuts.clear();
   pendingDeletes.clear();
   pendingSettings = false;
+  return w;
+}
+
+/** Puts pending changes back, after a failed write. */
+function requeue(w: Write) {
+  for (const p of w.puts) if (!pendingDeletes.has(keyOf(p.store, p.value.id))) queuePut(p.store, p.value.id);
+  for (const d of w.deletes) if (!pendingPuts.has(keyOf(d.store, d.id))) queueDelete(d.store, d.id);
+  if (w.settings) pendingSettings = true;
+}
+
+/**
+ * Takes what was stored as the new baseline. Where the stored copy picked up
+ * another tab's fields, adopts them, keeping anything edited here since.
+ */
+function adoptStored(written: Written, sent?: Write) {
+  const sentById = new Map(sent?.puts.map((p) => [keyOf(p.store, p.value.id), p.value]));
+  let data = get().data;
+  let changed = false;
+  for (const { store, value } of written.puts) {
+    const key = keyOf(store, value.id);
+    const local = findRecord(data, store, value.id);
+    const base = sentById.get(key) ?? baseline.get(key);
+    baseline.set(key, value);
+    const next = local ? mergeRecord(value, base, local) : value;
+    if (next !== local) {
+      data = { ...data, [store]: local ? (data[store] as AnyRecord[]).map((r) => (r.id === value.id ? next : r)) : [...data[store], next] };
+      changed = true;
+    }
+  }
+  for (const { store, id } of written.deletes) {
+    const key = keyOf(store, id);
+    baseline.delete(key);
+    pendingPuts.delete(key);
+    pendingDeletes.delete(key);
+    if (findRecord(data, store, id)) {
+      data = { ...data, [store]: (data[store] as AnyRecord[]).filter((r) => r.id !== id) };
+      if (store === 'docs' && data.settings.currentDocId === id) data = { ...data, settings: { ...data.settings, currentDocId: null } };
+      changed = true;
+    }
+  }
+  if (written.settings) {
+    const counters = maxCounters(data.settings.counters, written.settings.counters);
+    const sampleDismissed = data.settings.sampleDismissed || written.settings.sampleDismissed;
+    if (JSON.stringify(counters) !== JSON.stringify(data.settings.counters) || sampleDismissed !== data.settings.sampleDismissed) {
+      data = { ...data, settings: { ...data.settings, counters, sampleDismissed } };
+      changed = true;
+    }
+  }
+  if (changed) useStore.setState({ data });
+}
+
+// ─── Other tabs ─────────────────────────────────────────────────────────────
+
+type Message = { type: 'stored'; written: Written } | { type: 'reload' };
+
+let channel: BroadcastChannel | null = null;
+
+function tell(message: Message) {
   try {
-    await applyWrites({ puts, deletes, settings });
-    useStore.setState({ save: 'saved', savedAt: Date.now() });
+    channel?.postMessage(message);
   } catch (error) {
     console.error(error);
-    useStore.setState({ save: 'error' });
   }
+}
+
+function onMessage(message: Message) {
+  if (get().load !== 'ready') return;
+  if (message.type === 'stored') adoptStored(message.written);
+  else void reloadFromStorage();
+}
+
+/** Another tab replaced everything (start fresh, import): read it again. */
+async function reloadFromStorage() {
+  const stored = await loadDataset();
+  if (!stored) return;
+  pendingPuts.clear();
+  pendingDeletes.clear();
+  pendingSettings = false;
+  if (timer) clearTimeout(timer);
+  timer = null;
+  setBaseline(stored);
+  const keep = get().data.settings;
+  const data = normalizeDataset(stored);
+  const currentDocId = data.docs.some((d) => d.id === keep.currentDocId) ? keep.currentDocId : null;
+  const activeBusinessId = data.businesses.some((b) => b.id === keep.activeBusinessId) ? keep.activeBusinessId : data.settings.activeBusinessId;
+  useStore.setState({ data: { ...data, settings: { ...data.settings, currentDocId, activeBusinessId } }, save: 'saved' });
+}
+
+function setBaseline(data: Dataset) {
+  baseline.clear();
+  for (const store of ['businesses', 'clients', 'services', 'docs'] as const) {
+    for (const r of data[store]) baseline.set(keyOf(store, r.id), r);
+  }
+}
+
+// ─── Flushing ───────────────────────────────────────────────────────────────
+
+let flushing: Promise<void> | null = null;
+
+/** Writes everything pending now. */
+export async function flush(): Promise<void> {
+  if (get().load !== 'ready') return;
+  if (flushing) await flushing;
+  const w = takePending();
+  if (!w) {
+    if (get().save === 'pending') useStore.setState({ save: 'saved', savedAt: Date.now() });
+    return;
+  }
+  const run = (async () => {
+    try {
+      const written = await applyWrites(w);
+      adoptStored(written, w);
+      tell({ type: 'stored', written });
+      rememberVisit();
+      useStore.setState({ save: pendingPuts.size || pendingDeletes.size || pendingSettings ? 'pending' : 'saved', savedAt: Date.now() });
+    } catch (error) {
+      console.error(error);
+      requeue(w);
+      useStore.setState({ save: 'error' });
+    }
+  })();
+  flushing = run;
+  await run;
+  if (flushing === run) flushing = null;
+}
+
+/**
+ * Writes pending changes before the page is hidden or unloaded. The
+ * IndexedDB transaction starts and is committed before this returns.
+ */
+export function flushNow() {
+  if (get().load !== 'ready') return;
+  const w = takePending();
+  if (!w) return;
+  const written: Written = { puts: w.puts.map(({ store, value }) => ({ store, value })), deletes: w.deletes, settings: w.settings };
+  if (!writeNow(written)) {
+    requeue(w);
+    void flush();
+    return;
+  }
+  for (const p of written.puts) baseline.set(keyOf(p.store, p.value.id), p.value);
+  tell({ type: 'stored', written });
+  useStore.setState({ save: 'saved', savedAt: Date.now() });
 }
 
 function setData(fn: (d: Dataset) => Dataset) {
   useStore.setState((s) => ({ data: fn(s.data) }));
 }
 
+/** Tells the server this browser has its own data (see returning.ts). */
+function rememberVisit() {
+  const data = get().data;
+  const doc = data.docs.find((d) => d.id === data.settings.currentDocId);
+  setReturningCookie(doc?.paper ?? activeBusiness(data).paper);
+}
+
 // ─── Loading ────────────────────────────────────────────────────────────────
 
 let started = false;
+let settle: () => void = () => {};
+/** Resolves when stored data has loaded (or storage turned out unavailable). */
+const settled = new Promise<void>((resolve) => (settle = resolve));
+
+/** Fills fields added since records were stored, and stores the result. */
+async function storeNormalized(raw: Dataset, normalized: Dataset) {
+  const puts: Write['puts'] = [];
+  for (const store of ['businesses', 'clients', 'services', 'docs'] as const) {
+    const before = new Map<string, AnyRecord>(raw[store].map((r) => [r.id, r]));
+    for (const r of normalized[store] as AnyRecord[]) {
+      const base = before.get(r.id);
+      if (!base || JSON.stringify(base) !== JSON.stringify(r)) puts.push({ store, value: r, base });
+    }
+  }
+  if (!puts.length) return;
+  const written = await applyWrites({ puts, deletes: [] });
+  adoptStored(written, { puts, deletes: [] });
+}
 
 export function useLoadStore() {
   useEffect(() => {
     if (started) return;
     started = true;
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel('billfold');
+      channel.onmessage = (e: MessageEvent<Message>) => onMessage(e.data);
+    }
     void (async () => {
       try {
-        let data = await loadDataset();
-        if (!data) {
-          data = createSampleData(todayISO());
-          await writeDataset(data);
+        let raw = await loadDataset();
+        if (!raw) {
+          raw = createSampleData(todayISO());
+          await writeDataset(raw);
         }
+        setBaseline(raw);
+        const data = normalizeDataset(raw);
         useStore.setState({ data, load: 'ready', save: 'saved', today: todayISO() });
+        await storeNormalized(raw, data);
+        rememberVisit();
       } catch (error) {
         console.error(error);
         useStore.setState({
@@ -147,11 +344,28 @@ export function useLoadStore() {
           storageMessage:
             'This browser isn’t letting Billfold save on this device (private browsing can block storage). You can keep working, but changes will be lost when you close the tab.'
         });
+      } finally {
+        settle();
       }
     })();
-    const onHide = () => void flush();
-    window.addEventListener('pagehide', onHide);
-    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    });
+    // Leaving a field writes at once rather than after the typing pause.
+    document.addEventListener('focusout', () => {
+      if (pendingPuts.size || pendingDeletes.size || pendingSettings) schedule(0);
+    });
+    // The skeleton size for the next visit follows the open document's paper.
+    let paper: string | undefined;
+    useStore.subscribe((s) => {
+      if (s.load !== 'ready') return;
+      const doc = s.data.docs.find((d) => d.id === s.data.settings.currentDocId);
+      if (doc && doc.paper !== paper) {
+        paper = doc.paper;
+        setReturningCookie(doc.paper);
+      }
+    });
   }, []);
 }
 
@@ -163,6 +377,11 @@ export function activeBusiness(d: Dataset): Business {
 
 export const useData = () => useStore((s) => s.data);
 export const useActiveBusiness = () => useStore((s) => activeBusiness(s.data));
+
+/** The sample is still here and the visitor hasn't chosen to keep it. */
+export function showsSampleBanner(d: Dataset): boolean {
+  return !d.settings.sampleDismissed && d.businesses.some((b) => b.id === SAMPLE_BUSINESS_ID);
+}
 
 // ─── Documents ──────────────────────────────────────────────────────────────
 
@@ -184,26 +403,119 @@ export function openDoc(id: string) {
   schedule();
 }
 
-export function createDoc(kind: DocKind, clientId?: string | null): Doc {
-  const { doc, counters } = createDocPure(get().data, kind, todayISO(), { clientId });
-  setData((d) => ({
-    ...d,
-    docs: [...d.docs, doc],
-    settings: { ...d.settings, counters, currentDocId: doc.id }
-  }));
-  queuePut('docs', doc.id);
+interface Taken {
+  docs: Doc[];
+  counters: Record<string, number>;
+  business?: Business;
+  open: Doc;
+}
+
+/**
+ * Takes a new number and stores the documents `make` returns, atomically
+ * across tabs: the numbering sees every document stored by any tab, and the
+ * highest counters from storage and memory.
+ */
+async function takeNumbered(make: (data: Dataset) => Taken | null): Promise<Doc | null> {
+  await settled;
+  let out: Taken | null;
+  if (get().load === 'ready') {
+    out = await numberingTransaction(({ docs, settings }) => {
+      const mem = get().data;
+      const view: Dataset = {
+        ...mem,
+        docs: [...mem.docs, ...docs],
+        settings: { ...mem.settings, counters: maxCounters(settings?.counters, mem.settings.counters) }
+      };
+      const made = make(view);
+      if (!made) return { docs: [], counters: view.settings.counters, none: true as const };
+      const stored = new Map(docs.map((d) => [d.id, d]));
+      const merged = made.docs.map((d) => mergeRecord<Doc>(stored.get(d.id), baseline.get(keyOf('docs', d.id)) as Doc | undefined, d));
+      return { ...made, docs: merged };
+    }).then((r): Taken | null => ('none' in r ? null : r));
+    if (out) {
+      const counters = out.counters;
+      adoptStored({ puts: out.docs.map((value) => ({ store: 'docs' as const, value })), deletes: [] });
+      tell({ type: 'stored', written: { puts: out.docs.map((value) => ({ store: 'docs' as const, value })), deletes: [], settings: { ...get().data.settings, counters } } });
+      setData((d) => ({ ...d, settings: { ...d.settings, counters: maxCounters(d.settings.counters, counters) } }));
+    }
+  } else {
+    out = make(get().data);
+    if (out) {
+      const made = out;
+      setData((d) => {
+        const ids = new Set(made.docs.map((x) => x.id));
+        return { ...d, docs: [...d.docs.filter((x) => !ids.has(x.id)), ...made.docs], settings: { ...d.settings, counters: made.counters } };
+      });
+    }
+  }
+  if (!out) return null;
+  const open = out.docs.find((d) => d.id === out.open.id) ?? out.open;
+  if (out.business) {
+    const business = out.business;
+    setData((d) => ({ ...d, businesses: d.businesses.map((b) => (b.id === business.id ? business : b)) }));
+    queuePut('businesses', business.id);
+  }
+  setData((d) => ({ ...d, settings: { ...d.settings, currentDocId: open.id, activeBusinessId: open.businessId } }));
   pendingSettings = true;
   schedule(0);
-  return doc;
+  return open;
+}
+
+export function createDoc(kind: DocKind, clientId?: string | null): Promise<Doc> {
+  return takeNumbered((data) => {
+    const { doc, counters } = createDocPure(data, kind, todayISO(), { clientId });
+    return { docs: [doc], counters, open: doc };
+  }) as Promise<Doc>;
+}
+
+let firstDoc: Promise<Doc> | null = null;
+/** Starts a first document once, however many times it's asked for at once. */
+export function createFirstDoc(): Promise<Doc> {
+  firstDoc ??= createDoc('invoice').finally(() => (firstDoc = null));
+  return firstDoc;
 }
 
 export function updateDoc(id: string, fn: (doc: Doc) => Doc) {
+  let grown: Business | undefined;
   setData((d) => ({
     ...d,
-    docs: d.docs.map((doc) => (doc.id === id ? { ...fn(doc), updatedAt: nowIso() } : doc))
+    docs: d.docs.map((doc) => {
+      if (doc.id !== id) return doc;
+      const next = { ...fn(doc), updatedAt: nowIso() };
+      if (next.status === doc.status && next.frozen === doc.frozen) return next;
+      // Leaving draft keeps a copy of who it's from and to; back to draft follows live details.
+      const business = d.businesses.find((b) => b.id === next.businessId);
+      const client = next.clientId ? d.clients.find((c) => c.id === next.clientId) ?? null : null;
+      const r = syncFrozen(next, business, client);
+      grown = r.business;
+      return r.doc;
+    })
   }));
+  if (grown) {
+    const b = grown;
+    setData((d) => ({ ...d, businesses: d.businesses.map((x) => (x.id === b.id ? b : x)) }));
+    queuePut('businesses', b.id);
+  }
   queuePut('docs', id);
   schedule();
+}
+
+/** Replaces a sent document's copy of the business and client with their current details. */
+export function refreshFrozen(id: string) {
+  updateDoc(id, (doc) => {
+    const d = get().data;
+    const business = d.businesses.find((b) => b.id === doc.businessId);
+    const client = doc.clientId ? d.clients.find((c) => c.id === doc.clientId) ?? null : null;
+    // syncFrozen freezes a document without a copy; updateDoc stores a grown logo archive.
+    return syncFrozen({ ...doc, frozen: null }, business, client).doc;
+  });
+  const d = get().data;
+  const doc = d.docs.find((x) => x.id === id);
+  const business = doc && d.businesses.find((b) => b.id === doc.businessId);
+  if (business) {
+    const archived = archiveLogo(business);
+    if (archived !== business) updateBusiness(business.id, { logoArchive: archived.logoArchive });
+  }
 }
 
 /** After a hand-edited number, keeps generated numbers from colliding. */
@@ -219,34 +531,28 @@ export function commitDocNumber(id: string) {
   }
 }
 
-export function duplicateDoc(id: string): Doc | null {
-  const data = get().data;
-  const source = data.docs.find((d) => d.id === id);
-  if (!source) return null;
-  const { doc, counters } = duplicateDocPure(data, source, todayISO());
-  setData((d) => ({ ...d, docs: [...d.docs, doc], settings: { ...d.settings, counters, currentDocId: doc.id } }));
-  queuePut('docs', doc.id);
-  pendingSettings = true;
-  schedule(0);
-  return doc;
+export function duplicateDoc(id: string): Promise<Doc | null> {
+  return takeNumbered((data) => {
+    const source = data.docs.find((d) => d.id === id);
+    if (!source) return null;
+    const { doc, counters } = duplicateDocPure(data, source, todayISO());
+    return { docs: [doc], counters, open: doc };
+  });
 }
 
-export function convertEstimate(id: string): Doc | null {
-  const data = get().data;
-  const est = data.docs.find((d) => d.id === id);
+export async function convertEstimate(id: string): Promise<Doc | null> {
+  const est = get().data.docs.find((d) => d.id === id);
   if (!est || est.kind !== 'estimate') return null;
-  const r = convertEstimatePure(data, est, todayISO());
-  if (!r.created) return r.invoice;
-  setData((d) => ({
-    ...d,
-    docs: [...d.docs.map((x) => (x.id === est.id ? r.estimate : x)), r.invoice],
-    settings: { ...d.settings, counters: r.counters, currentDocId: r.invoice.id }
-  }));
-  queuePut('docs', r.invoice.id);
-  queuePut('docs', est.id);
-  pendingSettings = true;
-  schedule(0);
-  return r.invoice;
+  if (est.convertedInvoiceId && get().data.docs.some((d) => d.id === est.convertedInvoiceId)) {
+    openDoc(est.convertedInvoiceId);
+    return get().data.docs.find((d) => d.id === est.convertedInvoiceId) ?? null;
+  }
+  return takeNumbered((data) => {
+    const current = get().data.docs.find((d) => d.id === id);
+    if (!current) return null;
+    const r = convertEstimatePure(data, current, todayISO());
+    return { docs: r.created ? [r.estimate, r.invoice] : [], counters: r.counters, business: r.business, open: r.invoice };
+  });
 }
 
 export function deleteDoc(id: string) {
@@ -290,7 +596,10 @@ export function removePayment(docId: string, paymentId: string) {
   updateDoc(docId, (doc) => {
     const payments = doc.payments.filter((p) => p.id !== paymentId);
     let status = doc.status;
-    if (status === 'paid' || status === 'partial') status = payments.length ? 'partial' : 'sent';
+    if (status === 'paid' || status === 'partial') {
+      const t = computeTotals({ ...doc, payments });
+      status = !payments.length ? 'sent' : t.balance <= 0 ? 'paid' : 'partial';
+    }
     return { ...doc, payments, status };
   });
 }
@@ -365,6 +674,7 @@ export function newClient(name = ''): Client {
     email: '',
     address: '',
     taxId: '',
+    taxIdLabel: 'Tax ID',
     language: config.defaults.language,
     currency: activeBusiness(get().data).currency,
     createdAt: now,
@@ -405,13 +715,38 @@ export function deleteService(id: string) {
   schedule(0);
 }
 
-// ─── Backup ─────────────────────────────────────────────────────────────────
+// ─── Replacing everything ───────────────────────────────────────────────────
 
-export async function importDataset(incoming: Dataset, mode: ImportMode) {
-  const next = applyImport(get().data, incoming, mode);
-  if (get().load === 'ready') await writeDataset(next);
+async function replaceAll(next: Dataset) {
+  await settled;
+  if (timer) clearTimeout(timer);
+  timer = null;
   pendingPuts.clear();
   pendingDeletes.clear();
   pendingSettings = false;
+  if (flushing) await flushing;
+  if (get().load === 'ready') {
+    await writeDataset(next);
+    setBaseline(next);
+    tell({ type: 'reload' });
+  }
   useStore.setState({ data: next, save: 'saved', savedAt: Date.now() });
 }
+
+export async function importDataset(incoming: Dataset, mode: ImportMode, options?: ImportOptions) {
+  await replaceAll(normalizeDataset(applyImport(get().data, normalizeDataset(incoming), mode, options)));
+}
+
+/** Replaces the sample (or anything else) with one empty business, numbering from 001. */
+export async function startFresh() {
+  await replaceAll(freshDataset(nowIso()));
+}
+
+/** Keeps the sample and hides the first-run banner, in every tab. */
+export function keepSample() {
+  setData((d) => ({ ...d, settings: { ...d.settings, sampleDismissed: true } }));
+  pendingSettings = true;
+  schedule(0);
+}
+
+export type { Settings };

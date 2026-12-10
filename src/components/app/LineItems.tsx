@@ -10,7 +10,7 @@ import {
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { Check, GripVertical, Plus, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
 import { config, currencyDecimals, languageLocale } from '~/billfold.config';
 import { computeTotals } from '~/lib/calc';
@@ -167,6 +167,16 @@ export function LineItems({ doc, update }: { doc: Doc; update: Update }) {
           <kbd className='font-sans'>Enter</kbd> adds a line · type <kbd className='font-sans'>/</kbd> for services
         </p>
       </div>
+      <p className='mt-1 text-[12px] text-muted-foreground'>
+        Tab moves through each line’s fields. In a line, <kbd className='font-sans'>Alt ↑↓</kbd> moves it,{' '}
+        <kbd className='font-sans'>Ctrl/⌘ Shift ⌫</kbd> removes it
+        {doc.taxes.length > 0 && (
+          <>
+            , and <kbd className='font-sans'>Alt 1–{doc.taxes.length}</kbd> turns a tax on or off
+          </>
+        )}
+        .
+      </p>
       <p className='sr-only' aria-live='polite'>
         {announce}
       </p>
@@ -211,14 +221,58 @@ function Row({
     id: item.id
   });
   const descRef = useRef<HTMLTextAreaElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [above, setAbove] = useState(false);
   const f = (k: string) => `item:${item.id}:${k}`;
   const listId = `svc-${item.id}`;
+  const toggleTax = (taxId: string) =>
+    setItem(item.id, { taxIds: item.taxIds.includes(taxId) ? item.taxIds.filter((x) => x !== taxId) : [...item.taxIds, taxId] });
 
+  // Open the service list above the field when there's no room below it in
+  // the form's scroll area (or the window, on phones); otherwise scroll it into view.
+  const open = !!picker;
+  useLayoutEffect(() => {
+    const field = descRef.current;
+    const list = listRef.current;
+    if (!open || !field || !list) {
+      setAbove(false);
+      return;
+    }
+    const pane = field.closest<HTMLElement>('[data-scroll-pane]');
+    const paneScrolls = !!pane && /(auto|scroll)/.test(getComputedStyle(pane).overflowY);
+    const bounds = paneScrolls ? pane.getBoundingClientRect() : { top: 101, bottom: window.innerHeight };
+    const r = field.getBoundingClientRect();
+    const h = list.offsetHeight + 4;
+    const below = bounds.bottom - r.bottom;
+    const room = r.top - bounds.top;
+    const flip = h > below && room > below;
+    setAbove(flip);
+    if (!flip && h > below) requestAnimationFrame(() => list.scrollIntoView({ block: 'nearest' }));
+    // The list's height changes with the number of matches.
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies
+  }, [open, matches.length]);
+
+  // Shortcuts that stand in for the controls left out of the Tab order.
   const rowKeys = (e: React.KeyboardEvent) => {
     if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
       e.preventDefault();
       onMove(e.key === 'ArrowUp' ? -1 : 1);
       requestAnimationFrame(() => (e.target as HTMLElement).focus());
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === 'Backspace') {
+      e.preventDefault();
+      if (count > 1 || item.description || item.rate) onRemove();
+      return;
+    }
+    // e.code, since Alt with a digit types a symbol on a Mac.
+    const digit = /^Digit([1-9])$/.exec(e.code);
+    if (e.altKey && !e.metaKey && !e.ctrlKey && digit) {
+      const tax = doc.taxes[Number(digit[1]) - 1];
+      if (tax) {
+        e.preventDefault();
+        toggleTax(tax.id);
+      }
     }
   };
   const enterAdds = (e: React.KeyboardEvent) => {
@@ -247,6 +301,7 @@ function Row({
         isDragging && 'z-10 border-transparent bg-white shadow-[0_6px_20px_-8px_rgb(40_32_20/0.35)]'
       )}
     >
+      {/* Out of the Tab order (Alt ↑↓ moves a line); still a pointer handle. */}
       <button
         ref={setActivatorNodeRef}
         type='button'
@@ -254,6 +309,8 @@ function Row({
         aria-label={`Reorder line ${index + 1} of ${count}`}
         {...attributes}
         {...listeners}
+        tabIndex={-1}
+        aria-keyshortcuts='Alt+ArrowUp Alt+ArrowDown'
       >
         <GripVertical className='size-3.5' aria-hidden />
       </button>
@@ -276,6 +333,7 @@ function Row({
               updatePicker(e.target.value, e.target.selectionStart ?? e.target.value.length);
             }}
             onBlur={() => setTimeout(() => setPicker(null), 120)}
+            aria-keyshortcuts='Alt+ArrowUp Alt+ArrowDown Control+Shift+Backspace Meta+Shift+Backspace'
             onKeyDown={(e) => {
               if (picker) {
                 if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -302,10 +360,15 @@ function Row({
           />
           {picker && (
             <div
+              ref={listRef}
               id={listId}
               role='listbox'
               aria-label='Saved services'
-              className='absolute top-[calc(100%+4px)] right-0 left-0 z-30 overflow-hidden rounded-[6px] border border-input bg-white py-1 shadow-[0_10px_30px_-12px_rgb(40_32_20/0.35)]'
+              className={cn(
+                'absolute right-0 left-0 z-30 overflow-hidden rounded-[6px] border border-input bg-white py-1 shadow-[0_10px_30px_-12px_rgb(40_32_20/0.35)]',
+                above ? 'bottom-[calc(100%+4px)]' : 'top-[calc(100%+4px)]'
+              )}
+              data-placement={above ? 'above' : 'below'}
             >
               {matches.length ? (
                 matches.map((s, i) => (
@@ -347,6 +410,7 @@ function Row({
             value={item.quantity}
             onChange={(e) => setItem(item.id, { quantity: e.target.value })}
             onKeyDown={enterAdds}
+            aria-keyshortcuts='Alt+ArrowUp Alt+ArrowDown Control+Shift+Backspace Meta+Shift+Backspace'
           />
           <TextInput
             field={f('unit')}
@@ -369,6 +433,8 @@ function Row({
           </span>
           <button
             type='button'
+            tabIndex={-1}
+            aria-keyshortcuts='Control+Shift+Backspace Meta+Shift+Backspace'
             onClick={onRemove}
             disabled={count <= 1 && !item.description && !item.rate}
             className='flex size-7 items-center justify-center rounded-[4px] text-[#8a857d] hover:bg-muted hover:text-destructive disabled:opacity-30'
@@ -387,9 +453,9 @@ function Row({
                   type='button'
                   data-field={f('tax')}
                   aria-pressed={on}
-                  onClick={() =>
-                    setItem(item.id, { taxIds: on ? item.taxIds.filter((x) => x !== t.id) : [...item.taxIds, t.id] })
-                  }
+                  tabIndex={-1}
+                  aria-keyshortcuts={`Alt+${doc.taxes.indexOf(t) + 1}`}
+                  onClick={() => toggleTax(t.id)}
                   className={cn(
                     'inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11.5px] font-medium transition-colors',
                     on

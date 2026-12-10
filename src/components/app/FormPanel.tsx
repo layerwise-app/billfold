@@ -6,6 +6,7 @@ import { config, currencyDecimals, languageLocale } from '~/billfold.config';
 import { computeTotals } from '~/lib/calc';
 import { TERMS, dueDateFor, formatDate, isISODate } from '~/lib/dates';
 import { applyClient, changeCurrency, newId } from '~/lib/docs';
+import { freezeClient } from '~/lib/parties';
 import { formatMoney } from '~/lib/money';
 import { isDuplicateNumber } from '~/lib/numbering';
 import { ESTIMATE_STATUSES, INVOICE_STATUSES, STATUS_LABELS } from '~/lib/status';
@@ -14,13 +15,14 @@ import {
   newClient,
   openDoc,
   recordPayment,
+  refreshFrozen,
   removePayment,
   updateBusiness,
   updateDoc,
   upsertClient,
   useStore
 } from '~/lib/store';
-import type { Business, Client, Doc, TermsId } from '~/lib/types';
+import type { Business, Client, Doc, FrozenBusiness, FrozenClient, TermsId } from '~/lib/types';
 import { cn } from '~/lib/utils';
 import {
   Field,
@@ -64,6 +66,13 @@ export function FormPanel({
   const kindLabel = isInvoice ? 'Invoice' : 'Estimate';
   const duplicate = isDuplicateNumber(doc.number, doc.id, docs, doc.businessId, doc.kind);
   const linked = docs.find((d) => d.id === (doc.sourceEstimateId ?? doc.convertedInvoiceId));
+  // Past draft, a document keeps its own copy of the business and client.
+  const frozen = doc.frozen;
+  const from = frozen ? { ...business, ...frozen.business } : business;
+  const setFrom = (patch: Partial<FrozenBusiness>) =>
+    frozen
+      ? update((d) => (d.frozen ? { ...d, frozen: { ...d.frozen, business: { ...d.frozen.business, ...patch } } } : d))
+      : setBiz(patch);
 
   return (
     <form
@@ -184,34 +193,50 @@ export function FormPanel({
         >
           From
         </SectionTitle>
+        {frozen && <FrozenNote kindLabel={kindLabel} onRefresh={() => refreshFrozen(doc.id)} />}
         <div className='grid grid-cols-2 gap-x-3 gap-y-3'>
           <LabeledInput
             label='Business name'
             field='business.name'
-            value={business.name}
-            onChange={(name) => setBiz({ name })}
+            value={from.name}
+            onChange={(name) => setFrom({ name })}
             className='col-span-2'
           />
           <div className='col-span-2'>
             <LabeledTextarea
               label='Address'
               field='business.address'
-              value={business.address}
-              onChange={(address) => setBiz({ address })}
+              value={from.address}
+              onChange={(address) => setFrom({ address })}
               minRows={2}
             />
           </div>
-          <LabeledInput label='Email' type='email' field='business.email' value={business.email} onChange={(email) => setBiz({ email })} />
-          <LabeledInput label='Phone' field='business.phone' value={business.phone} onChange={(phone) => setBiz({ phone })} />
-          <LabeledInput label='Website' field='business.website' value={business.website} onChange={(website) => setBiz({ website })} />
-          <LabeledInput label='Tax ID' field='business.taxId' value={business.taxId} onChange={(taxId) => setBiz({ taxId })} />
-          <div className='col-span-2'>
-            <LogoInput logo={business.logo} onChange={(logo) => setBiz({ logo })} />
-          </div>
+          <LabeledInput label='Email' type='email' field='business.email' value={from.email} onChange={(email) => setFrom({ email })} />
+          <LabeledInput label='Phone' field='business.phone' value={from.phone} onChange={(phone) => setFrom({ phone })} />
+          <LabeledInput
+            label='Website'
+            field='business.website'
+            value={from.website}
+            onChange={(website) => setFrom({ website })}
+            className='col-span-2'
+          />
+          <TaxIdInputs
+            prefix='business'
+            label={from.taxIdLabel}
+            value={from.taxId}
+            onChange={(patch) => setFrom(patch)}
+          />
+          {!frozen && (
+            <div className='col-span-2'>
+              <LogoInput logo={business.logo} onChange={(logo) => setBiz({ logo })} />
+            </div>
+          )}
         </div>
-        <p className='mt-3 text-[12px] text-muted-foreground'>
-          Saved to your business profile and used on every {kindLabel.toLowerCase()} from it.
-        </p>
+        {!frozen && (
+          <p className='mt-3 text-[12px] text-muted-foreground'>
+            Saved to your business profile and used on every draft from it.
+          </p>
+        )}
       </Section>
 
       {/* Bill to */}
@@ -220,15 +245,19 @@ export function FormPanel({
         <ClientPicker
           clients={clients}
           value={doc.clientId}
-          onSelect={(id) => update((d) => applyClient(d, clients.find((c) => c.id === id) ?? null))}
+          onSelect={(id) => update((d) => withClient(d, clients.find((c) => c.id === id) ?? null))}
           onCreate={(name) => {
             const c = { ...newClient(name), currency: doc.currency, language: doc.language };
             upsertClient(c);
-            update((d) => applyClient(d, c));
+            update((d) => withClient(d, c));
             requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-field="client.name"]')?.focus());
           }}
         />
-        {client && <ClientFields client={client} />}
+        {frozen?.client ? (
+          <FrozenClientFields doc={doc} update={update} />
+        ) : (
+          client && <ClientFields client={client} />
+        )}
       </Section>
 
       {/* Items */}
@@ -258,9 +287,9 @@ export function FormPanel({
             <LabeledTextarea
               label='Payment instructions'
               field='business.paymentInstructions'
-              value={business.paymentInstructions}
-              onChange={(paymentInstructions) => setBiz({ paymentInstructions })}
-              hint='From your business profile; printed on every invoice.'
+              value={from.paymentInstructions}
+              onChange={(paymentInstructions) => setFrom({ paymentInstructions })}
+              hint={frozen ? 'As sent with this invoice.' : 'From your business profile; printed on every invoice.'}
               maxLength={config.limits.longText}
             />
           )}
@@ -332,26 +361,93 @@ function DateField({
   );
 }
 
+/** A sent document's client changes to the one picked, details and all. */
+function withClient(d: Doc, c: Client | null): Doc {
+  const next = applyClient(d, c);
+  return next.frozen ? { ...next, frozen: { ...next.frozen, client: freezeClient(c) } } : next;
+}
+
+function FrozenNote({ kindLabel, onRefresh }: { kindLabel: string; onRefresh: () => void }) {
+  return (
+    <div className='mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[6px] bg-[#f3f1ec] px-3 py-2 text-[12.5px] text-[#3d3a35]'>
+      <p className='min-w-0 flex-1'>
+        This {kindLabel.toLowerCase()} has left draft, so it keeps the business and client details it was sent with. Edits here
+        change only this {kindLabel.toLowerCase()}.
+      </p>
+      <button type='button' onClick={onRefresh} className='font-medium text-[var(--ink)] hover:underline'>
+        Use current details
+      </button>
+    </div>
+  );
+}
+
+/** A tax ID with its label, printed exactly as typed (EIN, VAT no., ABN…). */
+function TaxIdInputs({
+  prefix,
+  label,
+  value,
+  onChange
+}: {
+  prefix: 'business' | 'client';
+  label: string;
+  value: string;
+  onChange: (patch: { taxIdLabel?: string; taxId?: string }) => void;
+}) {
+  return (
+    <div className='col-span-2 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3'>
+      <LabeledInput
+        label='Tax ID label'
+        field={`${prefix}.taxIdLabel`}
+        value={label}
+        onChange={(taxIdLabel) => onChange({ taxIdLabel })}
+        placeholder='EIN, VAT no., ABN'
+        maxLength={24}
+      />
+      <LabeledInput label='Tax ID' field={`${prefix}.taxId`} value={value} onChange={(taxId) => onChange({ taxId })} />
+    </div>
+  );
+}
+
 function ClientFields({ client }: { client: Client }) {
   const set = (patch: Partial<Client>) => upsertClient({ ...client, ...patch });
   return (
     <div className='mt-3 grid grid-cols-2 gap-x-3 gap-y-3'>
-      <LabeledInput label='Client name' field='client.name' value={client.name} onChange={(name) => set({ name })} className='col-span-2' />
+      <ClientInputs value={client} set={set} />
+      <p className='col-span-2 text-[12px] text-muted-foreground'>Changes here update this client on every draft.</p>
+    </div>
+  );
+}
+
+function FrozenClientFields({ doc, update }: { doc: Doc; update: (fn: (d: Doc) => Doc) => void }) {
+  const value = doc.frozen!.client!;
+  const set = (patch: Partial<FrozenClient>) =>
+    update((d) => (d.frozen?.client ? { ...d, frozen: { ...d.frozen, client: { ...d.frozen.client, ...patch } } } : d));
+  return (
+    <div className='mt-3 grid grid-cols-2 gap-x-3 gap-y-3'>
+      <ClientInputs value={value} set={set} />
+      <p className='col-span-2 text-[12px] text-muted-foreground'>As sent; changes here apply to this document only.</p>
+    </div>
+  );
+}
+
+function ClientInputs({ value, set }: { value: FrozenClient; set: (patch: Partial<FrozenClient>) => void }) {
+  return (
+    <>
+      <LabeledInput label='Client name' field='client.name' value={value.name} onChange={(name) => set({ name })} className='col-span-2' />
       <LabeledInput
         label='Attention'
         field='client.contact'
-        value={client.contact}
+        value={value.contact}
         onChange={(contact) => set({ contact })}
         placeholder='Person or department'
         className='col-span-2'
       />
       <div className='col-span-2'>
-        <LabeledTextarea label='Address' field='client.address' value={client.address} onChange={(address) => set({ address })} />
+        <LabeledTextarea label='Address' field='client.address' value={value.address} onChange={(address) => set({ address })} />
       </div>
-      <LabeledInput label='Email' type='email' field='client.email' value={client.email} onChange={(email) => set({ email })} />
-      <LabeledInput label='Tax ID' field='client.taxId' value={client.taxId} onChange={(taxId) => set({ taxId })} />
-      <p className='col-span-2 text-[12px] text-muted-foreground'>Changes here update this client everywhere.</p>
-    </div>
+      <LabeledInput label='Email' type='email' field='client.email' value={value.email} onChange={(email) => set({ email })} className='col-span-2' />
+      <TaxIdInputs prefix='client' label={value.taxIdLabel} value={value.taxId} onChange={set} />
+    </>
   );
 }
 
@@ -477,8 +573,8 @@ function Adjustments({ doc, update, decimals }: { doc: Doc; update: (fn: (d: Doc
         )}
       </div>
 
-      <Field label='Shipping' className='w-40'>
-        <MoneyInput field='shipping' value={doc.shipping} decimals={decimals} onValueChange={(shipping) => set({ shipping })} />
+      <Field label='Shipping' className='w-40' htmlFor={`${id}-ship`}>
+        <MoneyInput id={`${id}-ship`} field='shipping' value={doc.shipping} decimals={decimals} onValueChange={(shipping) => set({ shipping })} />
       </Field>
       <TotalsSummary doc={doc} />
     </div>
@@ -517,7 +613,8 @@ function Payments({ doc, decimals }: { doc: Doc; decimals: number }) {
   const [amount, setAmount] = useState<number | null>(null);
   const [method, setMethod] = useState('');
   const id = useId();
-  const value = amount ?? Math.max(0, t.balance);
+  const value = amount ?? t.balance;
+  const excess = value - t.balance;
   return (
     <div className='flex flex-col gap-3'>
       {doc.payments.length > 0 && (
@@ -541,7 +638,11 @@ function Payments({ doc, decimals }: { doc: Doc; decimals: number }) {
       )}
       <p className='text-[13px] text-muted-foreground tabular-nums'>
         Paid {formatMoney(t.paid, doc.currency, locale)} of {formatMoney(t.total, doc.currency, locale)} ·{' '}
-        <span className={cn(t.balance > 0 ? 'text-foreground' : '')}>Balance {formatMoney(t.balance, doc.currency, locale)}</span>
+        {t.credit > 0 ? (
+          <span className='text-foreground'>Credit {formatMoney(t.credit, doc.currency, locale)}</span>
+        ) : (
+          <span className={cn(t.balance > 0 ? 'text-foreground' : '')}>Balance {formatMoney(t.balance, doc.currency, locale)}</span>
+        )}
       </p>
       {doc.status !== 'void' && (
         <fieldset className='grid grid-cols-2 gap-x-3 gap-y-2'>
@@ -550,8 +651,26 @@ function Payments({ doc, decimals }: { doc: Doc; decimals: number }) {
             <TextInput id={`${id}-date`} field='payments' type='date' value={date} onChange={(e) => setDate(e.target.value)} />
           </Field>
           <Field label='Amount' htmlFor={`${id}-amt`}>
-            <MoneyInput id={`${id}-amt`} value={value} decimals={decimals} onValueChange={setAmount} />
+            <MoneyInput
+              id={`${id}-amt`}
+              value={value}
+              decimals={decimals}
+              onValueChange={setAmount}
+              aria-describedby={excess > 0 ? `${id}-excess` : undefined}
+            />
           </Field>
+          {excess > 0 && (
+            <p id={`${id}-excess`} role='status' className='col-span-2 text-[12.5px] text-[#8a5a00]'>
+              That’s {formatMoney(excess, doc.currency, locale)} more than the balance
+              {t.balance > 0 ? ` of ${formatMoney(t.balance, doc.currency, locale)}` : ''}. The extra will show on the invoice as a
+              credit.{' '}
+              {t.balance > 0 && (
+                <button type='button' onClick={() => setAmount(t.balance)} className='font-medium text-[var(--ink)] hover:underline'>
+                  Record {formatMoney(t.balance, doc.currency, locale)} instead
+                </button>
+              )}
+            </p>
+          )}
           <Field label='Method' className='col-span-2' htmlFor={`${id}-method`}>
             <TextInput
               id={`${id}-method`}

@@ -16,7 +16,9 @@ export function ShortcutsDialog() {
     [['?'], 'Show these shortcuts'],
     [['Enter'], 'Add a line (in line items)'],
     [['/'], 'Pick a saved service (in a description)'],
-    [['Alt', '↑ ↓'], 'Move a line up or down']
+    [['Alt', '↑ ↓'], 'Move a line up or down'],
+    [[mod, 'Shift', '⌫'], 'Remove a line'],
+    [['Alt', '1–3'], 'Turn a tax on or off for a line']
   ];
   return (
     <Dialog open={open} onOpenChange={(shortcutsOpen) => useUi.setState({ shortcutsOpen })}>

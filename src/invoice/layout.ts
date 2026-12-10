@@ -14,6 +14,7 @@ import type { FontKey, LayoutId } from '~/billfold.config';
 import { computeTotals, type Totals } from '~/lib/calc';
 import { formatDate } from '~/lib/dates';
 import { formatMoney, formatNumber, percentToPpm } from '~/lib/money';
+import { docParties } from '~/lib/parties';
 import type { Business, Client, Doc } from '~/lib/types';
 import { invoiceLabels, type InvoiceLabels } from './languages';
 import { ascent, canRender, capHeight, descent, textWidth, truncate, wrapText } from './measure';
@@ -40,9 +41,15 @@ interface Ctx {
   title: string;
   money: (minor: number) => string;
   date: (iso: string) => string;
+  dateMedium: (iso: string) => string;
   qty: (q: string) => string;
   /** Show a tax column when lines carry different taxes. */
   taxColumn: boolean;
+  /**
+   * Start a new page before this many last item rows, so they go with the
+   * totals and notes (set when the notes would otherwise be alone on the last page).
+   */
+  keepTail: number;
 }
 
 function buildCtx({ doc, business, client }: LayoutInput): Ctx {
@@ -68,8 +75,10 @@ function buildCtx({ doc, business, client }: LayoutInput): Ctx {
     title: doc.kind === 'estimate' ? L.estimate : L.invoice,
     money: (minor) => formatMoney(minor, doc.currency, locale, (t) => canRender(t, 'sans')),
     date: (iso) => formatDate(iso, locale, 'long'),
+    dateMedium: (iso) => formatDate(iso, locale, 'medium'),
     qty: (q) => formatNumber(q, locale),
-    taxColumn
+    taxColumn,
+    keepTail: 0
   };
 }
 
@@ -94,6 +103,8 @@ class Pager {
   y = 0;
   /** Where content starts on the current page, below any running header. */
   contentTop = 0;
+  /** Where content starts on each page. */
+  tops: number[] = [];
   /** Called when a page is added during the table (to repeat its header). */
   onBreak: (() => void) | null = null;
 
@@ -125,6 +136,7 @@ class Pager {
     this.y = this.m.top;
     if (this.pages.length > 1) this.runningHeader(this);
     this.contentTop = this.y;
+    this.tops.push(this.y);
     this.onBreak?.();
   }
 
@@ -190,7 +202,7 @@ function businessLines(c: Ctx): { text: string; field: string }[] {
   const contact = [b.email, b.phone].filter(Boolean).join('  ·  ');
   if (contact) out.push({ text: contact, field: 'business.email' });
   if (b.website) out.push({ text: b.website, field: 'business.website' });
-  if (b.taxId) out.push({ text: `${c.L.taxId} ${b.taxId}`, field: 'business.taxId' });
+  if (b.taxId) out.push({ text: taxIdText(b.taxIdLabel, b.taxId), field: 'business.taxId' });
   return out;
 }
 
@@ -201,14 +213,25 @@ function clientLines(c: Ctx): { text: string; field: string }[] {
   if (cl.contact) out.push({ text: cl.contact, field: 'client' });
   for (const l of cl.address.split('\n')) if (l.trim()) out.push({ text: l.trim(), field: 'client' });
   if (cl.email) out.push({ text: cl.email, field: 'client' });
-  if (cl.taxId) out.push({ text: `${c.L.taxId} ${cl.taxId}`, field: 'client' });
+  if (cl.taxId) out.push({ text: taxIdText(cl.taxIdLabel, cl.taxId), field: 'client' });
   return out;
 }
 
-function dueText(c: Ctx): string {
-  if (c.estimate) return c.L.validOn(c.date(c.doc.dueDate));
-  if (c.doc.terms === 'receipt') return c.L.dueOnReceipt;
-  return c.L.dueOn(c.date(c.doc.dueDate));
+/**
+ * A tax ID with the label its owner typed ("EIN 93-4417206"). Tax IDs are legal
+ * identifiers, so the label is never translated.
+ */
+function taxIdText(label: string | undefined, id: string): string {
+  const l = (label ?? '').trim();
+  return l ? `${l} ${id}` : id;
+}
+
+/** "Due January 7, 2027", or the medium date form when the long one is wider than `width`. */
+function dueText(c: Ctx, width = Infinity, size = 9): string {
+  if (!c.estimate && c.doc.terms === 'receipt') return c.L.dueOnReceipt;
+  const make = (d: string) => (c.estimate ? c.L.validOn(d) : c.L.dueOn(d));
+  const long = make(c.date(c.doc.dueDate));
+  return textWidth(long, 'sans', size) <= width ? long : make(c.dateMedium(c.doc.dueDate));
 }
 
 function termsText(c: Ctx): string {
@@ -218,12 +241,22 @@ function termsText(c: Ctx): string {
   return c.L.net(Number(t.slice(3)));
 }
 
-function detailPairs(c: Ctx): { label: string; value: string; field: string }[] {
-  const pairs = [
-    { label: c.L.issueDate, value: c.date(c.doc.issueDate), field: 'issueDate' },
+interface Pair {
+  label: string;
+  value: string;
+  /** A shorter form (medium date) for when `value` doesn't fit on one line. */
+  alt?: string;
+  field: string;
+}
+
+function detailPairs(c: Ctx): Pair[] {
+  const receipt = !c.estimate && c.doc.terms === 'receipt';
+  const pairs: Pair[] = [
+    { label: c.L.issueDate, value: c.date(c.doc.issueDate), alt: c.dateMedium(c.doc.issueDate), field: 'issueDate' },
     {
       label: c.estimate ? c.L.validUntil : c.L.dueDate,
-      value: !c.estimate && c.doc.terms === 'receipt' ? c.L.dueOnReceipt : c.date(c.doc.dueDate),
+      value: receipt ? c.L.dueOnReceipt : c.date(c.doc.dueDate),
+      alt: receipt ? undefined : c.dateMedium(c.doc.dueDate),
       field: 'dueDate'
     }
   ];
@@ -321,6 +354,7 @@ function itemsTable(p: Pager, c: Ctx, s: TableStyle) {
     const n = Math.max(titleLines.length + detailLines.length, qtyLines.length, taxLines.length, 1);
     const rowH = s.padTop + cap + (n - 1) * s.lead + s.padBottom;
 
+    if (c.keepTail && index > 0 && index === items.length - c.keepTail && p.y > p.tops[p.tops.length - 1] + 1) p.addPage();
     p.ensure(rowH);
     const top = p.y;
     const base = top + s.padTop + cap;
@@ -352,7 +386,15 @@ interface TotalsStyle {
   tintBalance: boolean;
 }
 
-function totalsBlock(p: Pager, c: Ctx, s: TotalsStyle) {
+/** Where the totals sit, so the payment block can go beside them. */
+interface TotalsPlace {
+  page: number;
+  top: number;
+  /** Width to the left of the totals. */
+  freeWidth: number;
+}
+
+function totalsBlock(p: Pager, c: Ctx, s: TotalsStyle): TotalsPlace {
   const t = c.totals;
   type Row = { label: string; value: string; kind: 'normal' | 'strong' | 'muted' | 'balance'; field: string };
   const rows: Row[] = [];
@@ -381,7 +423,8 @@ function totalsBlock(p: Pager, c: Ctx, s: TotalsStyle) {
         field: `tax:${tax.id}`
       });
   if (!c.estimate && t.paid) {
-    rows.push({ label: c.L.amountPaid, value: c.money(-t.paid), kind: 'normal', field: 'payments' });
+    rows.push({ label: c.L.amountPaid, value: c.money(t.paid), kind: 'normal', field: 'payments' });
+    if (t.credit) rows.push({ label: c.L.credit, value: c.money(t.credit), kind: 'normal', field: 'payments' });
     rows.push({ label: c.L.balanceDue, value: c.money(t.balance), kind: 'balance', field: 'payments' });
   }
 
@@ -391,6 +434,7 @@ function totalsBlock(p: Pager, c: Ctx, s: TotalsStyle) {
   p.y += 14;
   const x0 = p.right - s.width;
   let y = p.y;
+  const place: TotalsPlace = { page: p.pages.length - 1, top: y, freeWidth: x0 - 28 - p.left };
   for (const r of rows) {
     if (r.kind === 'strong' || r.kind === 'balance') {
       y += 6;
@@ -413,6 +457,7 @@ function totalsBlock(p: Pager, c: Ctx, s: TotalsStyle) {
     }
   }
   p.y = y + 8;
+  return place;
 }
 
 interface SectionsStyle {
@@ -420,58 +465,82 @@ interface SectionsStyle {
   lead: number;
   headSize: number;
   headColor: string;
+  /** Width of a lone section; two or three sections share the full width. */
   maxWidth: number;
   gapBefore: number;
-  columns: boolean;
 }
 
-function textSections(p: Pager, c: Ctx, s: SectionsStyle) {
-  const sections = [
+/**
+ * Payment, Notes, and Terms. Two or three sections sit side by side; each
+ * column breaks onto the next page on its own, line by line, so a long block
+ * never drags the others (or a short one) onto a page of their own.
+ */
+function textSections(p: Pager, c: Ctx, s: SectionsStyle, totals?: TotalsPlace) {
+  let sections = [
     { heading: c.L.payment, text: c.doc.kind === 'invoice' ? c.business.paymentInstructions : '', field: 'business.paymentInstructions' },
     { heading: c.L.notes, text: c.doc.notes, field: 'notes' },
     { heading: c.L.termsHeading, text: c.doc.termsText, field: 'termsText' }
   ].filter((x) => x.text.trim());
   if (!sections.length) return;
-  p.y += s.gapBefore;
   const headGap = s.headSize + 9;
 
-  // Side by side when there are two or three short sections that fit here.
-  if (s.columns && sections.length > 1) {
-    const gap = 24;
-    const colW = (p.width - gap * (sections.length - 1)) / sections.length;
-    const wrapped = sections.map((x) => wrapText(x.text, 'sans', s.size, colW));
-    const h = headGap + Math.max(...wrapped.map((w) => w.length)) * s.lead;
-    if (p.y + h <= p.bottom) {
-      sections.forEach((x, i) => {
-        const left = p.left + i * (colW + gap);
-        p.text(caps(x.heading), left, p.y + capHeight('sans-medium', s.headSize), 'sans-medium', s.headSize, s.headColor, {
-          ls: 0.45,
-          field: x.field
-        });
-        p.lines(wrapped[i], left, p.y + headGap + capHeight('sans', s.size), s.lead, 'sans', s.size, INK.text, {
-          field: x.field
-        });
+  // Payment instructions go in the space beside the totals when they fit there.
+  const pay = sections[0];
+  if (totals && pay.field === 'business.paymentInstructions' && totals.page === p.pages.length - 1 && totals.freeWidth >= 160) {
+    const width = Math.min(totals.freeWidth, s.maxWidth);
+    const lines = wrapText(pay.text, 'sans', s.size, width);
+    const bottom = totals.top + headGap + lines.length * s.lead;
+    if (bottom <= p.bottom) {
+      p.text(caps(pay.heading), p.left, totals.top + capHeight('sans-medium', s.headSize), 'sans-medium', s.headSize, s.headColor, {
+        ls: 0.45,
+        field: pay.field
       });
-      p.y += h;
-      return;
+      p.lines(lines, p.left, totals.top + headGap + capHeight('sans', s.size), s.lead, 'sans', s.size, INK.text, { field: pay.field });
+      p.y = Math.max(p.y, bottom);
+      sections = sections.slice(1);
+      if (!sections.length) return;
     }
   }
+  const gap = 24;
+  const n = sections.length;
+  const colW = n === 1 ? s.maxWidth : (p.width - gap * (n - 1)) / n;
+  const wrapped = sections.map((x) => wrapText(x.text, 'sans', s.size, colW));
 
-  for (const x of sections) {
-    const lines = wrapText(x.text, 'sans', s.size, s.maxWidth);
-    p.ensure(headGap + Math.min(lines.length, 2) * s.lead);
-    p.text(caps(x.heading), p.left, p.y + capHeight('sans-medium', s.headSize), 'sans-medium', s.headSize, s.headColor, {
+  // Start here if every heading fits with its first lines; otherwise on a new page.
+  p.y += s.gapBefore;
+  p.ensure(headGap + Math.min(2, Math.max(...wrapped.map((w) => w.length))) * s.lead);
+  const startPage = p.pages.length - 1;
+  const startY = p.y;
+  let endPage = startPage;
+  let endY = startY;
+
+  sections.forEach((x, i) => {
+    const left = p.left + i * (colW + gap);
+    let page = startPage;
+    let y = startY;
+    p.page = p.pages[page];
+    p.text(caps(x.heading), left, y + capHeight('sans-medium', s.headSize), 'sans-medium', s.headSize, s.headColor, {
       ls: 0.45,
       field: x.field
     });
-    p.y += headGap;
-    for (const line of lines) {
-      p.ensure(s.lead);
-      p.text(line, p.left, p.y + capHeight('sans', s.size), 'sans', s.size, INK.text, { field: x.field });
-      p.y += s.lead;
+    y += headGap;
+    for (const line of wrapped[i]) {
+      if (y + s.lead > p.bottom) {
+        page += 1;
+        if (page >= p.pages.length) p.addPage();
+        p.page = p.pages[page];
+        y = p.tops[page];
+      }
+      p.text(line, left, y + capHeight('sans', s.size), 'sans', s.size, INK.text, { field: x.field });
+      y += s.lead;
     }
-    p.y += 14;
-  }
+    if (page > endPage || (page === endPage && y > endY)) {
+      endPage = page;
+      endY = y;
+    }
+  });
+  p.page = p.pages[p.pages.length - 1];
+  p.y = endPage === p.pages.length - 1 ? endY : p.tops[p.pages.length - 1];
 }
 
 function continuationHeader(c: Ctx, size: number) {
@@ -501,22 +570,33 @@ function footers(p: Pager, c: Ctx, size: number) {
   });
 }
 
+/** The label column width of a pairs block. */
+/**
+ * Label/value rows fitted to a column: the label column is as wide as the
+ * longest label, unless that would wrap a value (dates first switch to their
+ * short form); then labels wrap instead.
+ */
+function fitPairs(pairs: Pair[], width: number, size: number) {
+  const valueNeed = Math.max(
+    0,
+    ...pairs.map((pr) => Math.min(textWidth(pr.value, 'sans', size), pr.alt ? textWidth(pr.alt, 'sans', size) : Infinity))
+  );
+  const labelNeed = Math.max(0, ...pairs.map((pr) => textWidth(pr.label, 'sans', size))) + 12;
+  const lw = Math.max(width * 0.3, Math.min(labelNeed, width - valueNeed - 1));
+  const rows = pairs.map((pr) => {
+    const value = pr.alt && textWidth(pr.value, 'sans', size) > width - lw ? pr.alt : pr.value;
+    return { pr, labels: wrapText(pr.label, 'sans', size, lw - 8), lines: wrapText(value, 'sans', size, width - lw) };
+  });
+  return { lw, rows, lineCount: rows.reduce((n, r) => n + Math.max(r.labels.length, r.lines.length), 0) };
+}
+
 /** Label/value rows; values wrap within the column. Returns the bottom y. */
-function pairsBlock(
-  p: Pager,
-  pairs: { label: string; value: string; field: string }[],
-  x: number,
-  y: number,
-  width: number,
-  size: number,
-  lead: number
-): number {
-  const lw = Math.min(width * 0.45, Math.max(...pairs.map((pr) => textWidth(pr.label, 'sans', size))) + 12);
-  for (const pr of pairs) {
-    p.text(pr.label, x, y, 'sans', size, INK.muted, { field: pr.field });
-    const lines = wrapText(pr.value, 'sans', size, width - lw);
+function pairsBlock(p: Pager, pairs: Pair[], x: number, y: number, width: number, size: number, lead: number): number {
+  const { lw, rows } = fitPairs(pairs, width, size);
+  for (const { pr, labels, lines } of rows) {
+    p.lines(labels, x, y, lead - 1.5, 'sans', size, INK.muted, { field: pr.field });
     p.lines(lines, x + lw, y, lead - 1.5, 'sans', size, INK.text, { field: pr.field });
-    y += lead + (lines.length - 1) * (lead - 1.5);
+    y += lead + (Math.max(lines.length, labels.length) - 1) * (lead - 1.5);
   }
   return y;
 }
@@ -617,7 +697,7 @@ function classic(c: Ctx, W: number, H: number): Pager {
     field: 'total'
   });
   y3 += 17;
-  p.text(dueText(c), x3, y3, 'sans', 9, INK.muted, { align: 'right', field: 'dueDate' });
+  p.text(dueText(c, w3), x3, y3, 'sans', 9, INK.muted, { align: 'right', field: 'dueDate' });
   p.y = Math.max(y1, y2, y3) + 22;
 
   itemsTable(p, c, {
@@ -632,16 +712,15 @@ function classic(c: Ctx, W: number, H: number): Pager {
     ruleUnderHead: INK.text,
     rowRule: INK.hairline
   });
-  totalsBlock(p, c, { size: 9, lead: 17, width: 232, strongFont: 'serif-strong', strongSize: 12.5, tintBalance: false });
+  const totalsAt = totalsBlock(p, c, { size: 9, lead: 17, width: 232, strongFont: 'serif-strong', strongSize: 12.5, tintBalance: false });
   textSections(p, c, {
     size: 8.5,
     lead: 12.5,
     headSize: 6.8,
     headColor: INK.muted,
     maxWidth: p.width * 0.64,
-    gapBefore: 26,
-    columns: false
-  });
+    gapBefore: 26
+  }, totalsAt);
   footers(p, c, 7.5);
   return p;
 }
@@ -685,11 +764,8 @@ function modern(c: Ctx, W: number, H: number): Pager {
   const cLines = c.client ? [c.client.name, ...clientLines(c).map((l) => l.text)] : ['—'];
   const wrappedClient = cLines.flatMap((l, i) => wrapText(l, i === 0 ? 'sans-strong' : 'sans', 9, wB).map((t) => ({ t, first: i === 0 })));
   const pairs = detailPairs(c);
-  const pairLines = pairs.reduce(
-    (n, pr) => n + wrapText(pr.value, 'sans', 9, wC - Math.min(wC * 0.45, Math.max(...pairs.map((x) => textWidth(x.label, 'sans', 9))) + 12)).length,
-    0
-  );
-  const contentH = Math.max(14 + 34 + 16, 14 + wrappedClient.length * 13, 14 + pairLines * 13.5);
+  const pairCount = fitPairs(pairs, wC, 9).lineCount;
+  const contentH = Math.max(14 + 34 + 16, 14 + wrappedClient.length * 13, 14 + pairCount * 13.5);
   const bandH = pad + contentH + pad - 4;
   p.rect(p.left - 14, bandTop, p.width + 28, bandH, { fill: c.tint });
   const headBase = bandTop + pad + capHeight('sans-medium', 6.8);
@@ -699,7 +775,7 @@ function modern(c: Ctx, W: number, H: number): Pager {
   capsLabel(p, c.estimate ? c.L.estimate : c.L.invoice, xC, headBase, 6.8, c.accent);
   const amtBase = headBase + 12 + capHeight('serif-display', 27);
   p.text(head.value, xA, amtBase, 'serif-display', fitSize(head.value, 'serif-display', 27, wA), INK.text, { field: 'total' });
-  p.text(dueText(c), xA, amtBase + 17, 'sans', 9, INK.muted, { field: 'dueDate' });
+  p.text(dueText(c, wA), xA, amtBase + 17, 'sans', 9, INK.muted, { field: 'dueDate' });
   let yB = headBase + 18;
   for (const l of wrappedClient) {
     p.text(l.t, xB, yB, l.first ? 'sans-strong' : 'sans', 9, l.first ? INK.text : INK.muted, { field: 'client' });
@@ -721,16 +797,15 @@ function modern(c: Ctx, W: number, H: number): Pager {
     rowRule: INK.hairline
   });
   p.line(p.left - 14, p.y, p.right + 14, p.y, INK.rule, 0.5);
-  totalsBlock(p, c, { size: 9, lead: 17, width: 240, strongFont: 'serif-strong', strongSize: 13, tintBalance: true });
+  const totalsAt = totalsBlock(p, c, { size: 9, lead: 17, width: 240, strongFont: 'serif-strong', strongSize: 13, tintBalance: true });
   textSections(p, c, {
     size: 8.5,
     lead: 12.5,
     headSize: 6.8,
     headColor: c.accent,
     maxWidth: p.width * 0.66,
-    gapBefore: 28,
-    columns: true
-  });
+    gapBefore: 28
+  }, totalsAt);
   footers(p, c, 7.5);
   return p;
 }
@@ -759,14 +834,23 @@ function compact(c: Ctx, W: number, H: number): Pager {
 
   // Details strip
   const head = headlineAmount(c);
-  const pairs = detailPairs(c).map((pr) =>
-    pr.field === 'issueDate' || pr.field === 'dueDate'
-      ? { ...pr, value: pr.value === c.L.dueOnReceipt ? pr.value : formatDate(pr.field === 'issueDate' ? c.doc.issueDate : c.doc.dueDate, c.locale, 'medium') }
-      : pr
-  );
+  // Medium dates here; numeric ones (10/12/2026) if a column is still too narrow.
+  const pairs = detailPairs(c).map((pr) => {
+    if ((pr.field !== 'issueDate' && pr.field !== 'dueDate') || pr.value === c.L.dueOnReceipt) return pr;
+    const iso = pr.field === 'issueDate' ? c.doc.issueDate : c.doc.dueDate;
+    return { ...pr, value: formatDate(iso, c.locale, 'medium'), alt: formatDate(iso, c.locale, 'numeric') };
+  });
+  // Each detail column is as wide as its label or value needs (dates stay on
+  // one line), sharing what's left; it may borrow from "Bill to" if it must.
+  const valueW = (pr: Pair) => textWidth(pr.value, 'sans', 8.5);
+  const need = pairs.map((pr) => Math.max(textWidth(caps(pr.label), 'sans-medium', 6.3, 0.45), valueW(pr)) + 12);
+  const needed = need.reduce((a, b) => a + b, 0);
+  const pairArea = Math.min(Math.max(p.width * 0.5, needed), p.width * 0.58);
+  const slack = pairArea - needed;
+  const pairW = need.map((n) => (slack >= 0 ? n + slack / need.length : (n * pairArea) / needed));
   const cols = [
-    { label: c.L.billTo, w: 0.3 },
-    ...pairs.map((pr) => ({ label: pr.label, w: 0.5 / pairs.length })),
+    { label: c.L.billTo, w: 0.8 - pairArea / p.width },
+    ...pairs.map((pr, i) => ({ label: pr.label, w: pairW[i] / p.width })),
     { label: head.label, w: 0.2 }
   ];
   let cx = p.left;
@@ -794,7 +878,7 @@ function compact(c: Ctx, W: number, H: number): Pager {
       });
     } else {
       const pr = pairs[i - 1];
-      const lines = wrapText(pr.value, 'sans', 8.5, w - 10);
+      const lines = wrapText(pr.alt && valueW(pr) > w - 8 ? pr.alt : pr.value, 'sans', 8.5, w - 8);
       p.lines(lines, cx, vb, 11.5, 'sans', 8.5, INK.text, { field: pr.field });
       maxY = Math.max(maxY, vb + lines.length * 11.5);
     }
@@ -814,16 +898,15 @@ function compact(c: Ctx, W: number, H: number): Pager {
     ruleUnderHead: INK.text,
     rowRule: INK.hairline
   });
-  totalsBlock(p, c, { size: 8.5, lead: 14.5, width: 210, strongFont: 'serif-strong', strongSize: 11.5, tintBalance: false });
+  const totalsAt = totalsBlock(p, c, { size: 8.5, lead: 14.5, width: 210, strongFont: 'serif-strong', strongSize: 11.5, tintBalance: false });
   textSections(p, c, {
     size: 8,
     lead: 11.5,
     headSize: 6.3,
     headColor: INK.muted,
     maxWidth: p.width,
-    gapBefore: 18,
-    columns: true
-  });
+    gapBefore: 18
+  }, totalsAt);
   footers(p, c, 7);
   return p;
 }
@@ -832,11 +915,36 @@ const layouts: Record<LayoutId, (c: Ctx, W: number, H: number) => Pager> = { cla
 
 // ─── Entry ──────────────────────────────────────────────────────────────────
 
-export function layoutSheet(input: LayoutInput): Sheet {
+/** Whether a page holds nothing but the payment, notes, and terms blocks (and the running header). */
+function onlyTextSections(page: SheetPage): boolean {
+  const TEXT_FIELDS = new Set(['business.paymentInstructions', 'notes', 'termsText']);
+  let sections = false;
+  for (const op of page.ops) {
+    const field = 'field' in op ? op.field : undefined;
+    if (field && TEXT_FIELDS.has(field)) sections = true;
+    else if (field?.startsWith('item:') || field === 'total' || field === 'subtotal' || field === 'payments') return false;
+  }
+  return sections;
+}
+
+export function layoutSheet(raw: LayoutInput): Sheet {
+  const input = { doc: raw.doc, ...docParties(raw.doc, raw.business, raw.client) };
   const c = buildCtx(input);
   const paper = config.papers[input.doc.paper] ?? config.papers.letter;
   const build = layouts[input.doc.layout] ?? classic;
-  const p = build(c, paper.width, paper.height);
+  let p = build(c, paper.width, paper.height);
+  // Don't end on a page of payment, notes, and terms alone: carry the last
+  // few rows (and so the totals) over with them, if that doesn't add a page.
+  const rows = input.doc.items.filter(isVisibleItem).length;
+  if (p.pages.length > 1 && onlyTextSections(p.pages[p.pages.length - 1])) {
+    for (let keep = 2; keep <= Math.min(8, rows - 1); keep += 2) {
+      const q = build({ ...c, keepTail: keep }, paper.width, paper.height);
+      if (q.pages.length <= p.pages.length && !onlyTextSections(q.pages[q.pages.length - 1])) {
+        p = q;
+        break;
+      }
+    }
+  }
   for (const page of p.pages) page.fields = fieldBoxes(page.ops);
   const clientName = input.client?.name ?? '';
   return {

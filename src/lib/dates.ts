@@ -55,7 +55,7 @@ const dateFormatters = new Map<string, Intl.DateTimeFormat>();
 export function formatDate(
   iso: ISODate,
   locale = 'en-US',
-  style: 'long' | 'medium' | 'short' = 'long'
+  style: 'long' | 'medium' | 'short' | 'numeric' = 'long'
 ): string {
   if (!isISODate(iso)) return '';
   const key = `${locale}|${style}`;
@@ -65,6 +65,8 @@ export function formatDate(
       timeZone: 'UTC',
       ...(style === 'short'
         ? { month: 'short', day: 'numeric' }
+        : style === 'numeric'
+          ? { year: 'numeric', month: '2-digit', day: '2-digit' }
         : { year: 'numeric', month: style === 'long' ? 'long' : 'short', day: 'numeric' })
     });
     dateFormatters.set(key, f);

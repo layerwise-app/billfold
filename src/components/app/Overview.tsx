@@ -7,11 +7,13 @@ import { invoicesToCsv } from '~/lib/backup';
 import { computeTotals } from '~/lib/calc';
 import { formatDate } from '~/lib/dates';
 import { formatMoney } from '~/lib/money';
+import { docClientName } from '~/lib/parties';
 import { overviewTotals } from '~/lib/overview';
 import { displayStatus, STATUS_LABELS } from '~/lib/status';
 import { activeBusiness, createDoc, openDoc, useStore } from '~/lib/store';
 import type { DisplayStatus, DocKind } from '~/lib/types';
 import { useUi } from '~/lib/ui';
+import { useSkeleton } from '~/lib/use-skeleton';
 import { cn } from '~/lib/utils';
 import { NativeSelect, Segmented } from './fields';
 import { StatusBadge } from './StatusBadge';
@@ -24,12 +26,13 @@ const ESTIMATE_FILTERS: StatusFilter[] = ['all', 'draft', 'sent', 'accepted', 'd
 export function Overview() {
   const load = useStore((s) => s.load);
   const data = useStore((s) => s.data);
+  const skeleton = useSkeleton();
   const business = activeBusiness(data);
   const navigate = useNavigate();
   const today = useStore((s) => s.today);
   const [kind, setKind] = useState<DocKind>('invoice');
   const startNew = () => {
-    createDoc(kind);
+    void createDoc(kind);
     void navigate({ to: '/' });
   };
   const [status, setStatus] = useState<StatusFilter>('all');
@@ -49,8 +52,8 @@ export function Overview() {
       .filter((d) => d.businessId === business.id && d.kind === kind)
       .map((d) => {
         const t = computeTotals(d);
-        const client = d.clientId ? clients.get(d.clientId) : undefined;
-        return { doc: d, totals: t, status: displayStatus(d, today, t.balance), client };
+        // A sent document shows the client name it was sent to.
+        return { doc: d, totals: t, status: displayStatus(d, today, t.balance), clientName: docClientName(d, clients) };
       })
       .sort((a, b) =>
         a.doc.issueDate === b.doc.issueDate ? b.doc.number.localeCompare(a.doc.number) : a.doc.issueDate < b.doc.issueDate ? 1 : -1
@@ -64,7 +67,7 @@ export function Overview() {
       (clientId === 'all' || r.doc.clientId === clientId) &&
       (!q ||
         r.doc.number.toLowerCase().includes(q) ||
-        (r.client?.name ?? '').toLowerCase().includes(q) ||
+        r.clientName.toLowerCase().includes(q) ||
         r.doc.poNumber.toLowerCase().includes(q) ||
         r.doc.items.some((i) => i.description.toLowerCase().includes(q)))
   );
@@ -90,7 +93,11 @@ export function Overview() {
     <div className='mx-auto w-full max-w-[1180px] px-4 pt-8 pb-16 sm:px-8 sm:pt-10'>
       <div className='flex flex-wrap items-end justify-between gap-4'>
         <div>
-          <p className='text-[13px] text-muted-foreground'>{business.name || 'Untitled business'}</p>
+          {skeleton ? (
+            <div className='my-1 h-3 w-32 rounded-full bg-[#ebe8e2]' aria-hidden />
+          ) : (
+            <p className='text-[13px] text-muted-foreground'>{business.name || 'Untitled business'}</p>
+          )}
           <h1 className='font-serif-display text-[34px] leading-tight tracking-[-0.01em]'>
             {kind === 'invoice' ? 'Invoices' : 'Estimates'}
           </h1>
@@ -265,12 +272,14 @@ export function Overview() {
             )}
         </div>
       ) : (
-      <div className='mt-4 overflow-x-auto rounded-[8px] bg-white ring-1 ring-border'>
-        <table className='w-full min-w-[720px] border-collapse text-[13px]'>
+      // Phones get stacked rows (number and client, then status, due date,
+      // and amount) instead of a table that scrolls sideways.
+      <div className='relative mt-4 rounded-[8px] bg-white ring-1 ring-border sm:overflow-x-auto'>
+        <table className='w-full border-collapse text-[13px] sm:min-w-[720px]'>
           <caption className='sr-only'>
             {kind === 'invoice' ? 'Invoices' : 'Estimates'}. Press Enter on a row to open it; use the arrow keys to move between rows.
           </caption>
-          <thead>
+          <thead className='max-sm:sr-only'>
             <tr className='border-b border-border text-left text-[11px] tracking-[0.06em] text-muted-foreground uppercase'>
               <th scope='col' className='w-[140px] py-2.5 pl-4 font-semibold'>
                 Status
@@ -307,14 +316,14 @@ export function Overview() {
                 </tr>
               ))
             ) : (
-              filtered.map(({ doc, totals, status: st, client }) => {
+              filtered.map(({ doc, totals, status: st, clientName }) => {
                 const locale = 'en-US';
                 return (
                   <tr
                     key={doc.id}
                     data-row
                     tabIndex={0}
-                    aria-label={`${doc.number}, ${client?.name ?? 'no client'}, ${STATUS_LABELS[st]}`}
+                    aria-label={`${doc.number}, ${clientName || 'no client'}, ${STATUS_LABELS[st]}`}
                     onClick={() => open(doc.id)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') open(doc.id);
@@ -327,19 +336,27 @@ export function Overview() {
                         moveFocus(e.currentTarget, -1);
                       }
                     }}
-                    className='h-10 cursor-pointer border-b border-[var(--hairline)] outline-none last:border-0 hover:bg-[#faf9f6] focus-visible:bg-[color-mix(in_srgb,var(--ink)_6%,white)] focus-visible:shadow-[inset_2px_0_0_var(--ink)]'
+                    className='cursor-pointer border-b border-[var(--hairline)] outline-none last:border-0 hover:bg-[#faf9f6] focus-visible:bg-[color-mix(in_srgb,var(--ink)_6%,white)] focus-visible:shadow-[inset_2px_0_0_var(--ink)] max-sm:grid max-sm:grid-cols-[116px_minmax(0,1fr)_auto] max-sm:items-center max-sm:gap-x-3 max-sm:gap-y-1.5 max-sm:px-4 max-sm:py-3 sm:h-10'
                   >
-                    <td className='pl-4'>
+                    <td className='sm:pl-4 max-sm:col-start-1 max-sm:row-start-2'>
                       <StatusBadge status={st} />
                     </td>
-                    <td className='font-medium tabular-nums'>{doc.number}</td>
-                    <td className='max-w-[220px] truncate'>{client?.name ?? <span className='text-muted-foreground'>No client</span>}</td>
-                    <td className='text-[#4a4741] tabular-nums'>{formatDate(doc.issueDate, 'en-US', 'medium')}</td>
-                    <td className={cn('tabular-nums', st === 'overdue' ? 'font-medium text-[#8d2621]' : 'text-[#4a4741]')}>
+                    <td className='font-medium tabular-nums max-sm:col-start-1 max-sm:row-start-1'>{doc.number}</td>
+                    <td className='truncate sm:max-w-[220px] max-sm:col-span-2 max-sm:col-start-2 max-sm:row-start-1'>
+                      {clientName || <span className='text-muted-foreground'>No client</span>}
+                    </td>
+                    <td className='text-[#4a4741] tabular-nums max-sm:hidden'>{formatDate(doc.issueDate, 'en-US', 'medium')}</td>
+                    <td
+                      className={cn(
+                        'tabular-nums max-sm:col-start-2 max-sm:row-start-2 max-sm:truncate max-sm:text-[12.5px]',
+                        st === 'overdue' ? 'font-medium text-[#8d2621]' : 'text-[#4a4741]'
+                      )}
+                    >
+                      <span className='sm:hidden'>{kind === 'invoice' ? 'Due ' : 'Valid until '}</span>
                       {formatDate(doc.dueDate, 'en-US', 'medium')}
                     </td>
-                    <td className='text-right tabular-nums'>{formatMoney(totals.total, doc.currency, locale)}</td>
-                    <td className='pr-4 text-right text-[#4a4741] tabular-nums'>
+                    <td className='text-right tabular-nums max-sm:col-start-3 max-sm:row-start-2'>{formatMoney(totals.total, doc.currency, locale)}</td>
+                    <td className='pr-4 text-right text-[#4a4741] tabular-nums max-sm:hidden'>
                       {kind === 'invoice' && doc.status !== 'void' && doc.status !== 'draft'
                         ? totals.balance === 0
                           ? '—'
