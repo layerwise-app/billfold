@@ -22,4 +22,15 @@ describe('no accounts', () => {
     const wrangler = fs.readFileSync(path.resolve(routes, '../../wrangler.jsonc'), 'utf8');
     expect(wrangler).not.toMatch(/EMAIL|send_email/);
   });
+
+  it('keeps the D1 binding Layerwise needs, and never uses it', () => {
+    const wrangler = fs.readFileSync(path.resolve(routes, '../../wrangler.jsonc'), 'utf8');
+    // The Layerwise app recognizes the project by this binding (see README).
+    expect(wrangler).toMatch(/"d1_databases"[\s\S]*"binding":\s*"DB"/);
+    const src = path.resolve(routes, '..');
+    const all = fs.readdirSync(src, { recursive: true }).map(String).filter((f) => /\.(ts|tsx)$/.test(f));
+    for (const f of all) {
+      expect(fs.readFileSync(path.join(src, f), 'utf8'), f).not.toMatch(/env\.DB\b|drizzle|cloudflare:workers/);
+    }
+  });
 });

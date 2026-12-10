@@ -14,6 +14,7 @@
     }
   ]
   // Billfold keeps every invoice, client, and business on the visitor's
-  // device (IndexedDB). The Worker only renders pages; it has no database,
-  // storage, or email bindings.
+  // device (IndexedDB). The Worker only renders pages; apart from the DB
+  // binding above, which nothing reads or writes, it has no storage or email
+  // bindings.
 }

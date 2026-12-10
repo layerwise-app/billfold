@@ -147,10 +147,19 @@ The sample is written to IndexedDB on a visitor's first visit only. To see your
 change in a browser that has visited before, clear the site's data (or use a
 private window).
 
+## Required by Layerwise
+
+`wrangler.jsonc` keeps a D1 database binding named `DB`. The Layerwise app
+uses it to recognize this project; without it the project shows as missing.
+Billfold never reads or writes that database, so leave the entry in place and
+don't build on it. A unit test (`tests/unit/routes.test.ts`) checks that the
+binding is present and that no code uses it.
+
 ## Data and privacy
 
 - Nothing a visitor types is sent anywhere. The server only renders the pages
-  with the sample; there are no API routes, no database, and no email. A browser
+  with the sample; there are no API routes, no server-side storage, and no
+  email. A browser
   test records every request while editing and fails if any carries invoice
   data.
 - Data is written to IndexedDB as you type. If the browser blocks storage (some
