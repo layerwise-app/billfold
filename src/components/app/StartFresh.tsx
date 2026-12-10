@@ -10,7 +10,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle
 } from '~/components/ui/alert-dialog';
-import { SAMPLE_BUSINESS_ID } from '~/lib/seed';
 import { keepSample, startFresh, useStore } from '~/lib/store';
 import { useUi } from '~/lib/ui';
 
@@ -28,19 +27,33 @@ function useCounts() {
   return `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
 }
 
-/** First visit: the editor shows a sample business until the visitor chooses. */
-export function SampleBanner() {
-  const name = useStore((s) => s.data.businesses.find((b) => b.id === SAMPLE_BUSINESS_ID)?.name ?? 'a sample business');
+/** The banner's frame: a fixed height, so the skeleton and the loaded page match. */
+const bannerFrame =
+  'flex h-[73px] flex-col justify-center gap-2 border-b border-[#e2ddd4] bg-[#f3f1ec] px-3 sm:h-[45px] sm:flex-row sm:items-center sm:gap-4 sm:px-5';
+
+/**
+ * First visit: the editor shows a sample business until the visitor chooses.
+ * With `placeholder`, the same frame without text, for the returning-visitor
+ * skeleton before data loads.
+ */
+export function SampleBanner({ placeholder = false }: { placeholder?: boolean }) {
   const counts = useCounts();
+  if (placeholder) {
+    return (
+      <div className={bannerFrame} aria-hidden>
+        <div className='h-2.5 w-56 max-w-full rounded-full bg-[#e2ddd4] sm:flex-1 sm:max-w-80' />
+        <div className='flex gap-1.5 sm:ml-auto'>
+          <div className='h-7 w-[92px] rounded-[5px] bg-[#e2ddd4]' />
+          <div className='h-7 w-[118px] rounded-[5px] bg-[#e8e4dc]' />
+        </div>
+      </div>
+    );
+  }
   return (
-    <section
-      aria-label='Sample data'
-      className='flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[#e2ddd4] bg-[#f3f1ec] px-3 py-2 sm:px-5 lg:h-11 lg:flex-nowrap lg:py-0'
-    >
-      <p className='min-w-0 flex-1 text-[13px] leading-snug text-[#3d3a35]'>
+    <section aria-label='Sample data' className={bannerFrame}>
+      <p className='min-w-0 truncate text-[13px] leading-5 text-[#3d3a35] sm:flex-1'>
         <span className='font-medium text-foreground'>You’re looking at sample data</span>
-        <span className='max-sm:hidden'> from {name}</span>: {counts}.
-        <span className='max-sm:hidden'> Try anything, then start fresh with your own business.</span>
+        <span className='max-sm:hidden'>: {counts}. Try anything, then start fresh with your own business.</span>
       </p>
       <div className='flex shrink-0 items-center gap-1.5'>
         <button

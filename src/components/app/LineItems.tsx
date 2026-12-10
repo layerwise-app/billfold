@@ -172,7 +172,8 @@ export function LineItems({ doc, update }: { doc: Doc; update: Update }) {
         <kbd className='font-sans'>Ctrl/⌘ Shift ⌫</kbd> removes it
         {doc.taxes.length > 0 && (
           <>
-            , and <kbd className='font-sans'>Alt 1–{doc.taxes.length}</kbd> turns a tax on or off
+            , and <kbd className='font-sans'>{doc.taxes.length === 1 ? 'Alt 1' : `Alt 1–${doc.taxes.length}`}</kbd> turns{' '}
+            {doc.taxes.length === 1 ? 'the tax' : 'a tax'} on or off
           </>
         )}
         .

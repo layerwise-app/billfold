@@ -40,8 +40,11 @@ interface Ctx {
   estimate: boolean;
   title: string;
   money: (minor: number) => string;
+  /** Every date on the document, in one format (see `dateStyle`). */
   date: (iso: string) => string;
-  dateMedium: (iso: string) => string;
+  dateStyle: DateStyle;
+  /** Set when a date doesn't fit on one line in this style; the sheet is laid out again shorter. */
+  fit: { datesTooLong: boolean };
   qty: (q: string) => string;
   /** Show a tax column when lines carry different taxes. */
   taxColumn: boolean;
@@ -52,7 +55,9 @@ interface Ctx {
   keepTail: number;
 }
 
-function buildCtx({ doc, business, client }: LayoutInput): Ctx {
+type DateStyle = 'long' | 'medium' | 'numeric';
+
+function buildCtx({ doc, business, client }: LayoutInput, dateStyle: DateStyle = 'long'): Ctx {
   const L = invoiceLabels[doc.language] ?? invoiceLabels.en;
   const locale = languageLocale(doc.language);
   const accent = /^#[0-9a-f]{6}$/i.test(business.accent) ? business.accent : config.colors.ink;
@@ -74,8 +79,9 @@ function buildCtx({ doc, business, client }: LayoutInput): Ctx {
     estimate: doc.kind === 'estimate',
     title: doc.kind === 'estimate' ? L.estimate : L.invoice,
     money: (minor) => formatMoney(minor, doc.currency, locale, (t) => canRender(t, 'sans')),
-    date: (iso) => formatDate(iso, locale, 'long'),
-    dateMedium: (iso) => formatDate(iso, locale, 'medium'),
+    date: (iso) => formatDate(iso, locale, dateStyle),
+    dateStyle,
+    fit: { datesTooLong: false },
     qty: (q) => formatNumber(q, locale),
     taxColumn,
     keepTail: 0
@@ -230,8 +236,9 @@ function taxIdText(label: string | undefined, id: string): string {
 function dueText(c: Ctx, width = Infinity, size = 9): string {
   if (!c.estimate && c.doc.terms === 'receipt') return c.L.dueOnReceipt;
   const make = (d: string) => (c.estimate ? c.L.validOn(d) : c.L.dueOn(d));
-  const long = make(c.date(c.doc.dueDate));
-  return textWidth(long, 'sans', size) <= width ? long : make(c.dateMedium(c.doc.dueDate));
+  const text = make(c.date(c.doc.dueDate));
+  if (textWidth(text, 'sans', size) > width) c.fit.datesTooLong = true;
+  return text;
 }
 
 function termsText(c: Ctx): string {
@@ -244,19 +251,18 @@ function termsText(c: Ctx): string {
 interface Pair {
   label: string;
   value: string;
-  /** A shorter form (medium date) for when `value` doesn't fit on one line. */
-  alt?: string;
   field: string;
 }
+
+const isDateField = (field: string) => field === 'issueDate' || field === 'dueDate';
 
 function detailPairs(c: Ctx): Pair[] {
   const receipt = !c.estimate && c.doc.terms === 'receipt';
   const pairs: Pair[] = [
-    { label: c.L.issueDate, value: c.date(c.doc.issueDate), alt: c.dateMedium(c.doc.issueDate), field: 'issueDate' },
+    { label: c.L.issueDate, value: c.date(c.doc.issueDate), field: 'issueDate' },
     {
       label: c.estimate ? c.L.validUntil : c.L.dueDate,
       value: receipt ? c.L.dueOnReceipt : c.date(c.doc.dueDate),
-      alt: receipt ? undefined : c.dateMedium(c.doc.dueDate),
       field: 'dueDate'
     }
   ];
@@ -576,23 +582,23 @@ function footers(p: Pager, c: Ctx, size: number) {
  * longest label, unless that would wrap a value (dates first switch to their
  * short form); then labels wrap instead.
  */
-function fitPairs(pairs: Pair[], width: number, size: number) {
-  const valueNeed = Math.max(
-    0,
-    ...pairs.map((pr) => Math.min(textWidth(pr.value, 'sans', size), pr.alt ? textWidth(pr.alt, 'sans', size) : Infinity))
-  );
+function fitPairs(pairs: Pair[], width: number, size: number, fit: Ctx['fit']) {
+  // Dates must stay on one line; other values (a long PO number) may wrap.
+  const valueNeed = Math.max(0, ...pairs.filter((pr) => isDateField(pr.field)).map((pr) => textWidth(pr.value, 'sans', size)));
   const labelNeed = Math.max(0, ...pairs.map((pr) => textWidth(pr.label, 'sans', size))) + 12;
-  const lw = Math.max(width * 0.3, Math.min(labelNeed, width - valueNeed - 1));
+  // Labels may wrap between words ("Bon de / commande") but never inside one ("Bestellnummer").
+  const longestWord = Math.max(0, ...pairs.flatMap((pr) => pr.label.split(/\s+/).map((w) => textWidth(w, 'sans', size)))) + 12;
+  const lw = Math.max(width * 0.3, longestWord, Math.min(labelNeed, width - valueNeed - 1));
   const rows = pairs.map((pr) => {
-    const value = pr.alt && textWidth(pr.value, 'sans', size) > width - lw ? pr.alt : pr.value;
-    return { pr, labels: wrapText(pr.label, 'sans', size, lw - 8), lines: wrapText(value, 'sans', size, width - lw) };
+    if (isDateField(pr.field) && textWidth(pr.value, 'sans', size) > width - lw) fit.datesTooLong = true;
+    return { pr, labels: wrapText(pr.label, 'sans', size, lw - 8), lines: wrapText(pr.value, 'sans', size, width - lw) };
   });
   return { lw, rows, lineCount: rows.reduce((n, r) => n + Math.max(r.labels.length, r.lines.length), 0) };
 }
 
 /** Label/value rows; values wrap within the column. Returns the bottom y. */
-function pairsBlock(p: Pager, pairs: Pair[], x: number, y: number, width: number, size: number, lead: number): number {
-  const { lw, rows } = fitPairs(pairs, width, size);
+function pairsBlock(p: Pager, c: Ctx, pairs: Pair[], x: number, y: number, width: number, size: number, lead: number): number {
+  const { lw, rows } = fitPairs(pairs, width, size, c.fit);
   for (const { pr, labels, lines } of rows) {
     p.lines(labels, x, y, lead - 1.5, 'sans', size, INK.muted, { field: pr.field });
     p.lines(lines, x + lw, y, lead - 1.5, 'sans', size, INK.text, { field: pr.field });
@@ -690,7 +696,7 @@ function classic(c: Ctx, W: number, H: number): Pager {
     p.text('—', p.left, y1, 'sans', 10, INK.faint, { field: 'client' });
     y1 += 14;
   }
-  const y2 = pairsBlock(p, detailPairs(c), x2, headBase + 17, w2, 9, 14);
+  const y2 = pairsBlock(p, c, detailPairs(c), x2, headBase + 17, w2, 9, 14);
   let y3 = headBase + 10 + capHeight('serif-display', 24);
   p.text(head.value, x3, y3, 'serif-display', fitSize(head.value, 'serif-display', 24, w3), c.accent, {
     align: 'right',
@@ -764,7 +770,7 @@ function modern(c: Ctx, W: number, H: number): Pager {
   const cLines = c.client ? [c.client.name, ...clientLines(c).map((l) => l.text)] : ['—'];
   const wrappedClient = cLines.flatMap((l, i) => wrapText(l, i === 0 ? 'sans-strong' : 'sans', 9, wB).map((t) => ({ t, first: i === 0 })));
   const pairs = detailPairs(c);
-  const pairCount = fitPairs(pairs, wC, 9).lineCount;
+  const pairCount = fitPairs(pairs, wC, 9, c.fit).lineCount;
   const contentH = Math.max(14 + 34 + 16, 14 + wrappedClient.length * 13, 14 + pairCount * 13.5);
   const bandH = pad + contentH + pad - 4;
   p.rect(p.left - 14, bandTop, p.width + 28, bandH, { fill: c.tint });
@@ -781,7 +787,7 @@ function modern(c: Ctx, W: number, H: number): Pager {
     p.text(l.t, xB, yB, l.first ? 'sans-strong' : 'sans', 9, l.first ? INK.text : INK.muted, { field: 'client' });
     yB += 13;
   }
-  pairsBlock(p, pairs, xC, headBase + 18, wC, 9, 14);
+  pairsBlock(p, c, pairs, xC, headBase + 18, wC, 9, 14);
   p.y = bandTop + bandH + 26;
 
   itemsTable(p, c, {
@@ -834,12 +840,9 @@ function compact(c: Ctx, W: number, H: number): Pager {
 
   // Details strip
   const head = headlineAmount(c);
-  // Medium dates here; numeric ones (10/12/2026) if a column is still too narrow.
-  const pairs = detailPairs(c).map((pr) => {
-    if ((pr.field !== 'issueDate' && pr.field !== 'dueDate') || pr.value === c.L.dueOnReceipt) return pr;
-    const iso = pr.field === 'issueDate' ? c.doc.issueDate : c.doc.dueDate;
-    return { ...pr, value: formatDate(iso, c.locale, 'medium'), alt: formatDate(iso, c.locale, 'numeric') };
-  });
+  // Compact starts from medium dates (see layoutSheet); the whole document
+  // goes numeric (10/12/2026) if a column is still too narrow.
+  const pairs = detailPairs(c);
   // Each detail column is as wide as its label or value needs (dates stay on
   // one line), sharing what's left; it may borrow from "Bill to" if it must.
   const valueW = (pr: Pair) => textWidth(pr.value, 'sans', 8.5);
@@ -878,7 +881,8 @@ function compact(c: Ctx, W: number, H: number): Pager {
       });
     } else {
       const pr = pairs[i - 1];
-      const lines = wrapText(pr.alt && valueW(pr) > w - 8 ? pr.alt : pr.value, 'sans', 8.5, w - 8);
+      if (isDateField(pr.field) && valueW(pr) > w - 8) c.fit.datesTooLong = true;
+      const lines = wrapText(pr.value, 'sans', 8.5, w - 8);
       p.lines(lines, cx, vb, 11.5, 'sans', 8.5, INK.text, { field: pr.field });
       maxY = Math.max(maxY, vb + lines.length * 11.5);
     }
@@ -915,31 +919,33 @@ const layouts: Record<LayoutId, (c: Ctx, W: number, H: number) => Pager> = { cla
 
 // ─── Entry ──────────────────────────────────────────────────────────────────
 
-/** Whether a page holds nothing but the payment, notes, and terms blocks (and the running header). */
-function onlyTextSections(page: SheetPage): boolean {
-  const TEXT_FIELDS = new Set(['business.paymentInstructions', 'notes', 'termsText']);
-  let sections = false;
-  for (const op of page.ops) {
-    const field = 'field' in op ? op.field : undefined;
-    if (field && TEXT_FIELDS.has(field)) sections = true;
-    else if (field?.startsWith('item:') || field === 'total' || field === 'subtotal' || field === 'payments') return false;
-  }
-  return sections;
+/** Whether a page has no line items: only the totals, payment, notes, or terms (and the running header). */
+function lacksRows(page: SheetPage): boolean {
+  return !page.ops.some((op) => 'field' in op && op.field?.startsWith('item:'));
 }
 
 export function layoutSheet(raw: LayoutInput): Sheet {
   const input = { doc: raw.doc, ...docParties(raw.doc, raw.business, raw.client) };
-  const c = buildCtx(input);
   const paper = config.papers[input.doc.paper] ?? config.papers.letter;
   const build = layouts[input.doc.layout] ?? classic;
+  // One date format for the whole document: the longest whose dates all fit
+  // on one line (Compact starts at the medium form).
+  const styles: DateStyle[] = input.doc.layout === 'compact' ? ['medium', 'numeric'] : ['long', 'medium', 'numeric'];
+  let c = buildCtx(input, styles[0]);
   let p = build(c, paper.width, paper.height);
-  // Don't end on a page of payment, notes, and terms alone: carry the last
-  // few rows (and so the totals) over with them, if that doesn't add a page.
+  for (const style of styles.slice(1)) {
+    if (!c.fit.datesTooLong) break;
+    c = buildCtx(input, style);
+    p = build(c, paper.width, paper.height);
+  }
+  // Never end on a page without line items (the totals, payment, notes, or
+  // terms alone): carry the last rows over with them, at least two where there
+  // are, as long as that doesn't add a page.
   const rows = input.doc.items.filter(isVisibleItem).length;
-  if (p.pages.length > 1 && onlyTextSections(p.pages[p.pages.length - 1])) {
-    for (let keep = 2; keep <= Math.min(8, rows - 1); keep += 2) {
+  if (p.pages.length > 1 && lacksRows(p.pages[p.pages.length - 1])) {
+    for (let keep = Math.min(2, rows - 1); keep >= 1 && keep <= Math.min(12, rows - 1); keep++) {
       const q = build({ ...c, keepTail: keep }, paper.width, paper.height);
-      if (q.pages.length <= p.pages.length && !onlyTextSections(q.pages[q.pages.length - 1])) {
+      if (q.pages.length <= p.pages.length && !lacksRows(q.pages[q.pages.length - 1])) {
         p = q;
         break;
       }
@@ -961,10 +967,17 @@ export function layoutSheet(raw: LayoutInput): Sheet {
 }
 
 /** Click targets: the area each field's ink covers, merged when adjacent. */
+/**
+ * Sheet fields with no input of their own: computed figures and the document
+ * title. They aren't clickable (subtotal and total follow from the lines,
+ * discount, taxes, and shipping, which are).
+ */
+const DERIVED_FIELDS = new Set(['subtotal', 'total', 'kind']);
+
 function fieldBoxes(ops: Op[]): FieldBox[] {
   const boxes: FieldBox[] = [];
   for (const op of ops) {
-    if (!('field' in op) || !op.field) continue;
+    if (!('field' in op) || !op.field || DERIVED_FIELDS.has(op.field)) continue;
     let b: FieldBox;
     if (op.t === 'text') {
       const w = textWidth(op.text, op.font, op.size, op.ls ?? 0);

@@ -17,7 +17,14 @@ const pending = new Map<number, { resolve: (b: ArrayBuffer) => void; reject: (e:
  */
 export function prewarmPdf() {
   getWorker();
-  for (const f of Object.values(config.fonts.invoice)) void fetch(`/fonts/${f.file}.ttf`).catch(() => undefined);
+  // Only fonts not cached yet: after the first visit this requests nothing.
+  for (const f of new Set(Object.values(config.fonts.invoice).map((x) => x.file))) {
+    const url = `/fonts/${f}.ttf`;
+    void caches
+      .match(url, { ignoreVary: true })
+      .then((hit) => hit ?? fetch(url))
+      .catch(() => undefined);
+  }
 }
 
 function getWorker(): Worker {

@@ -5,7 +5,7 @@
  * origin are handled. Invoice data never passes through here; it lives in
  * IndexedDB.
  */
-const VERSION = 'billfold-v3';
+const VERSION = 'billfold-v4';
 const PAGES = ['/', '/invoices', '/invoice-template', '/estimate-template', '/freelance-invoice'];
 
 // Precache each page plus every script, stylesheet, font, and icon it links

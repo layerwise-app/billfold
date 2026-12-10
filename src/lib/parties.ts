@@ -5,6 +5,7 @@
  */
 import { config } from '~/billfold.config';
 import type { Business, Client, Dataset, Doc, FrozenBusiness, FrozenClient, Logo } from '~/lib/types';
+import { repairDataset } from '~/lib/validate';
 
 /** A short, stable key for a logo image (FNV-1a over the data URL). */
 export function logoKey(logo: Logo): string {
@@ -105,7 +106,9 @@ export function docBusinessName(doc: Doc, businesses: Business[]): string {
  * Fills fields added after a dataset was first saved (or exported): tax ID
  * labels, estimate terms, and frozen details for documents already sent.
  */
-export function normalizeDataset(data: Dataset): Dataset {
+export function normalizeDataset(raw: Dataset): Dataset {
+  // Mistyped or missing fields get safe defaults first (a damaged record never stops the app).
+  const data = repairDataset(raw);
   let businesses = data.businesses.map((b) => ({
     ...b,
     taxIdLabel: typeof b.taxIdLabel === 'string' ? b.taxIdLabel : 'Tax ID',

@@ -36,9 +36,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useLoadStore();
   const skeleton = useSkeleton();
   const storedAccent = useStore((s) => activeBusiness(s.data).accent);
-  // A returning visitor's own accent isn't known until their data loads.
-  const accent = skeleton ? config.colors.ink : storedAccent;
-  const banner = useStore((s) => showsSampleBanner(s.data)) && !skeleton;
+  // Until a returning visitor's data loads, the skeleton takes the accent and
+  // banner they had last time (from the cookie), so nothing changes on load.
+  const accent = skeleton ? (skeleton.accent ?? config.colors.ink) : storedAccent;
+  const sampleBanner = useStore((s) => showsSampleBanner(s.data));
+  const banner = skeleton ? skeleton.banner : sampleBanner;
   const load = useStore((s) => s.load);
   const message = useStore((s) => s.storageMessage);
   const navigate = useNavigate();
@@ -132,7 +134,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         Skip to content
       </a>
       <TopBar onEditor={onEditor} skeleton={!!skeleton} />
-      {banner && <SampleBanner />}
+      {banner && <SampleBanner placeholder={!!skeleton} />}
       {load === 'unavailable' && (
         <div role='alert' className='border-b border-[#ebc9c6] bg-[#fbefee] px-5 py-2.5 text-[13px] text-[#7a221d]'>
           {message}
@@ -173,13 +175,16 @@ function TopBar({ onEditor, skeleton }: { onEditor: boolean; skeleton: boolean }
         </Link>
         <span className='h-5 w-px bg-border max-md:hidden' aria-hidden />
         {skeleton ? (
-          <span className='h-3 w-32 rounded-full bg-[#ebe8e2] max-md:hidden' aria-hidden />
+          <span className='flex h-8 w-[200px] items-center px-2 max-md:hidden' aria-hidden>
+            <span className='h-3 w-32 rounded-full bg-[#ebe8e2]' />
+          </span>
         ) : (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
               type='button'
-              className='flex h-8 max-w-[220px] min-w-0 items-center gap-1.5 rounded-[6px] px-2 text-[13.5px] font-medium hover:bg-muted max-md:hidden'
+              // A fixed width, so the tabs beside it don't move when the name loads.
+              className='flex h-8 w-[200px] min-w-0 items-center gap-1.5 rounded-[6px] px-2 text-[13.5px] font-medium hover:bg-muted max-md:hidden'
               aria-label={`Business: ${business.name || 'Untitled business'}. Switch business`}
             >
               <span className='size-2.5 shrink-0 rounded-full' style={{ background: business.accent }} aria-hidden />

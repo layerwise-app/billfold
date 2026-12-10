@@ -9,6 +9,7 @@ import { currencyDecimals } from '~/billfold.config';
 import { bumpCounterFor, nextDocNumber } from '~/lib/numbering';
 import { docBusinessName, docClientName, normalizeDataset } from '~/lib/parties';
 import { displayStatus, STATUS_LABELS } from '~/lib/status';
+import { isSoundDoc } from '~/lib/validate';
 import type { Business, Client, Dataset, Doc, ISODate, Service } from '~/lib/types';
 
 export const BACKUP_FORMAT = 'billfold-backup';
@@ -68,9 +69,8 @@ export function parseBackup(text: string): Dataset {
   }
   for (const doc of docs) {
     if (doc.kind !== 'invoice' && doc.kind !== 'estimate') throw new BackupError('The backup has a document of an unknown kind.');
-    if (!Array.isArray(doc.items) || !Array.isArray(doc.payments) || !Array.isArray(doc.taxes)) {
-      throw new BackupError(`Document ${doc.number || doc.id} is damaged.`);
-    }
+    // Every line item, payment, and tax with the field types the app reads.
+    if (!isSoundDoc(doc)) throw new BackupError(`Document ${typeof doc.number === 'string' && doc.number ? doc.number : doc.id} is damaged.`);
   }
   const s = isObj(d.settings) ? d.settings : {};
   const settings = {

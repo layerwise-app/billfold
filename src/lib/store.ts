@@ -174,7 +174,12 @@ function adoptStored(written: Written, sent?: Write) {
     pendingDeletes.delete(key);
     if (findRecord(data, store, id)) {
       data = { ...data, [store]: (data[store] as AnyRecord[]).filter((r) => r.id !== id) };
-      if (store === 'docs' && data.settings.currentDocId === id) data = { ...data, settings: { ...data.settings, currentDocId: null } };
+      // Another tab deleted the open document: move to one that exists.
+      if (store === 'docs' && data.settings.currentDocId === id) {
+        const next = fallbackDoc(data);
+        const businessId = data.docs.find((d) => d.id === next)?.businessId ?? data.settings.activeBusinessId;
+        data = { ...data, settings: { ...data.settings, currentDocId: next, activeBusinessId: businessId } };
+      }
       changed = true;
     }
   }
@@ -221,9 +226,23 @@ async function reloadFromStorage() {
   setBaseline(stored);
   const keep = get().data.settings;
   const data = normalizeDataset(stored);
-  const currentDocId = data.docs.some((d) => d.id === keep.currentDocId) ? keep.currentDocId : null;
+  // Keep this tab's document if it still exists; otherwise open the stored
+  // one (after "Start fresh", its single draft), never start another.
   const activeBusinessId = data.businesses.some((b) => b.id === keep.activeBusinessId) ? keep.activeBusinessId : data.settings.activeBusinessId;
-  useStore.setState({ data: { ...data, settings: { ...data.settings, currentDocId, activeBusinessId } }, save: 'saved' });
+  const next = { ...data, settings: { ...data.settings, activeBusinessId } };
+  const currentDocId = [keep.currentDocId, data.settings.currentDocId].find((id) => data.docs.some((d) => d.id === id)) ?? fallbackDoc(next);
+  const doc = data.docs.find((d) => d.id === currentDocId);
+  useStore.setState({
+    data: { ...next, settings: { ...next.settings, currentDocId, activeBusinessId: doc?.businessId ?? activeBusinessId } },
+    save: 'saved'
+  });
+}
+
+/** The most recently edited document, preferring the active business; null if there are none. */
+function fallbackDoc(data: Dataset): string | null {
+  const byLatest = (a: Doc, b: Doc) => (a.updatedAt < b.updatedAt ? 1 : -1);
+  const here = data.docs.filter((d) => d.businessId === data.settings.activeBusinessId).sort(byLatest)[0];
+  return (here ?? [...data.docs].sort(byLatest)[0])?.id ?? null;
 }
 
 function setBaseline(data: Dataset) {
@@ -289,9 +308,11 @@ function setData(fn: (d: Dataset) => Dataset) {
 
 /** Tells the server this browser has its own data (see returning.ts). */
 function rememberVisit() {
+  if (get().load !== 'ready') return;
   const data = get().data;
   const doc = data.docs.find((d) => d.id === data.settings.currentDocId);
-  setReturningCookie(doc?.paper ?? activeBusiness(data).paper);
+  const business = activeBusiness(data);
+  setReturningCookie({ paper: doc?.paper ?? business.paper, banner: showsSampleBanner(data), accent: business.accent });
 }
 
 // ─── Loading ────────────────────────────────────────────────────────────────
@@ -356,16 +377,9 @@ export function useLoadStore() {
     document.addEventListener('focusout', () => {
       if (pendingPuts.size || pendingDeletes.size || pendingSettings) schedule(0);
     });
-    // The skeleton size for the next visit follows the open document's paper.
-    let paper: string | undefined;
-    useStore.subscribe((s) => {
-      if (s.load !== 'ready') return;
-      const doc = s.data.docs.find((d) => d.id === s.data.settings.currentDocId);
-      if (doc && doc.paper !== paper) {
-        paper = doc.paper;
-        setReturningCookie(doc.paper);
-      }
-    });
+    // The next visit's skeleton follows the open document's paper, the
+    // banner, and the accent (the cookie is rewritten only when they change).
+    useStore.subscribe(rememberVisit);
   }, []);
 }
 
@@ -739,7 +753,7 @@ export async function importDataset(incoming: Dataset, mode: ImportMode, options
 
 /** Replaces the sample (or anything else) with one empty business, numbering from 001. */
 export async function startFresh() {
-  await replaceAll(freshDataset(nowIso()));
+  await replaceAll(freshDataset(todayISO(), nowIso()));
 }
 
 /** Keeps the sample and hides the first-run banner, in every tab. */

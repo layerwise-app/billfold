@@ -175,9 +175,14 @@ binding is present and that no code uses it.
   (BroadcastChannel), saves only the fields it changed on top of what is
   stored, and takes new numbers inside one IndexedDB transaction, so two tabs
   never get the same number.
-- One cookie, `billfold_returning`, holds the paper size of the open document
-  (`letter` or `a4`) and nothing else. It tells the server to render a neutral
-  skeleton instead of the sample for a visitor who has their own data.
+- One cookie, `billfold_returning`, tells the server to render a neutral
+  skeleton instead of the sample for a visitor who has their own data. It holds
+  only what the skeleton needs to match the loaded page: the open document's
+  paper size, whether the sample banner is showing, and the accent color (for
+  example `letter.1.1f4d3a`). No names, numbers, or anything typed.
+- Stored data is repaired on load: a record with a missing or mistyped field
+  gets a safe default instead of stopping the app. Backups are checked
+  strictly and a damaged one is refused before anything changes.
 - Settings → Backup downloads everything as JSON and restores it, either
   replacing the data on the device or merging into it, after showing what will
   change. A merge keeps whichever copy of a record was edited last, and offers

@@ -199,16 +199,19 @@ export function bumpCountersForDoc(data: Dataset, doc: Doc): Record<string, numb
 }
 
 /**
- * An empty start: one blank business, no clients, services, or documents, and
- * numbering from 001. "Start fresh" replaces the sample with this.
+ * An empty start: one blank business, no clients or services, and one blank
+ * draft invoice numbered 001. "Start fresh" replaces everything with this in a
+ * single write, so every open tab sees the same single draft.
  */
-export function freshDataset(now = new Date().toISOString()): Dataset {
+export function freshDataset(today: ISODate, now = new Date().toISOString()): Dataset {
   const business = blankBusiness(newId('biz'), now);
-  return {
+  const empty: Dataset = {
     businesses: [business],
     clients: [],
     services: [],
     docs: [],
     settings: { activeBusinessId: business.id, currentDocId: null, counters: {}, sampleDismissed: true }
   };
+  const { doc, counters } = createDoc(empty, 'invoice', today, { now });
+  return { ...empty, docs: [doc], settings: { ...empty.settings, currentDocId: doc.id, counters } };
 }

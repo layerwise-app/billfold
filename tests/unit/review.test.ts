@@ -5,10 +5,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import { config } from '~/billfold.config';
+import { invoiceLabels } from '~/invoice/languages';
 import { layoutSheet } from '~/invoice/layout';
 import { textWidth } from '~/invoice/measure';
 import type { Op, Sheet } from '~/invoice/sheet-types';
 import { computeTotals } from '~/lib/calc';
+import { formatDate } from '~/lib/dates';
 import { convertEstimate, createDoc, freshDataset } from '~/lib/docs';
 import { docClientName, normalizeDataset, syncFrozen } from '~/lib/parties';
 import { createSampleData } from '~/lib/seed';
@@ -48,6 +50,27 @@ describe('pages', () => {
         expect([...fields].some((f) => f?.startsWith('item:')), `${layout} ${paper}`).toBe(true);
         expect(fields.has('total'), `${layout} ${paper}`).toBe(true);
       }
+  });
+
+  it('never leaves the totals or the last page without line items, for 1 to 60 lines', () => {
+    const base = data.docs.find((d) => d.id === 'ff-inv-12')!;
+    const short = (i: number) => item('1', 10000, [], `Item ${i + 1}`);
+    const sample = (i: number) => ({ ...base.items[i % base.items.length], id: `s${i}` });
+    const problems: string[] = [];
+    for (const make of [short, sample])
+      for (const layout of LAYOUTS)
+        for (const paper of PAPERS)
+          for (let n = 1; n <= 60; n++) {
+            const items = Array.from({ length: n }, (_, i) => make(i));
+            const sheet = layoutSheet({ doc: { ...base, layout, paper, items }, business, client: clientOf(base) });
+            sheet.pages.forEach((page, i) => {
+              const fields = page.ops.map((o) => ('field' in o ? o.field : undefined));
+              const rows = fields.filter((f) => f?.startsWith('item:')).length;
+              const last = i === sheet.pages.length - 1;
+              if ((fields.includes('total') || last) && rows === 0) problems.push(`${make.name} ${layout} ${paper} ${n} lines: page ${i + 1}`);
+            });
+          }
+    expect(problems).toEqual([]);
   });
 
   it('sets payment beside the totals and notes and terms side by side, each breaking on its own', () => {
@@ -128,6 +151,45 @@ describe('dates', () => {
               expect(spans[i][0], `${language} ${layout} ${paper}: "${spans[i - 1][2]}" overlaps "${spans[i][2]}"`).toBeGreaterThanOrEqual(spans[i - 1][1] - 0.5);
             }
           }
+        }
+  });
+});
+
+describe('one date format per document', () => {
+  it('every date on a sheet uses the same format, in every language, layout, and paper', () => {
+    const base = data.docs.find((d) => d.id === 'ff-inv-12')!;
+    const problems: string[] = [];
+    for (const language of config.languages.map((l) => l.code))
+      for (const layout of LAYOUTS)
+        for (const paper of PAPERS)
+          for (const [issueDate, dueDate] of [['2026-12-09', '2027-01-08'], ['2026-12-14', '2026-12-14'], ['2026-09-30', '2026-10-30']]) {
+            const dated = { ...base, language, layout, paper, issueDate, dueDate, terms: 'date' as const };
+            const locale = config.languages.find((l) => l.code === language)!.locale;
+            const words = texts(layoutSheet({ doc: dated, business, client: clientOf(base) })).filter(
+              (o) => (o.field === 'issueDate' || o.field === 'dueDate') && /\d/.test(o.text)
+            );
+            const styles = (['long', 'medium', 'numeric'] as const).filter((style) =>
+              words.every((o) => o.text.includes(formatDate(o.field === 'issueDate' ? issueDate : dueDate, locale, style)))
+            );
+            if (words.length < 2) problems.push(`${language} ${layout} ${paper}: dates missing`);
+            if (!styles.length) problems.push(`${language} ${layout} ${paper} ${issueDate}: ${words.map((o) => o.text).join(' | ')}`);
+          }
+    expect(problems).toEqual([]);
+  });
+});
+
+describe('detail labels', () => {
+  it('wrap between words, never inside one', () => {
+    const base = data.docs.find((d) => d.id === 'ff-inv-12')!;
+    for (const language of config.languages.map((l) => l.code))
+      for (const layout of LAYOUTS)
+        for (const paper of PAPERS) {
+          const sheet = layoutSheet({ doc: { ...base, language, layout, paper }, business, client: clientOf(base) });
+          const label = invoiceLabels[language].poNumber;
+          const words = new Set(label.split(/\s+/).flatMap((w) => [w, w.toUpperCase()]));
+          const parts = texts(sheet).filter((o) => o.field === 'poNumber' && o.text !== base.poNumber);
+          for (const o of parts)
+            for (const w of o.text.split(/\s+/)) expect(words.has(w), `${language} ${layout} ${paper}: "${o.text}"`).toBe(true);
         }
   });
 });
@@ -213,14 +275,14 @@ describe('estimate terms', () => {
 });
 
 describe('start fresh', () => {
-  it('leaves one empty business, numbered from 001', () => {
-    const fresh = freshDataset();
+  it('leaves one empty business with one blank draft, INV-2026-001', () => {
+    const fresh = freshDataset(today);
     expect(fresh.businesses).toHaveLength(1);
     expect(fresh.clients).toEqual([]);
     expect(fresh.services).toEqual([]);
-    expect(fresh.docs).toEqual([]);
-    expect(fresh.settings.counters).toEqual({});
-    expect(createDoc(fresh, 'invoice', today).doc.number).toBe('INV-2026-001');
+    expect(fresh.docs.map((d) => [d.number, d.status])).toEqual([['INV-2026-001', 'draft']]);
+    expect(fresh.settings.currentDocId).toBe(fresh.docs[0].id);
+    expect(createDoc(fresh, 'invoice', today).doc.number).toBe('INV-2026-002');
     expect(createDoc(fresh, 'estimate', today).doc.number).toBe('EST-2026-001');
   });
 });

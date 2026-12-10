@@ -50,10 +50,7 @@ import { StatusBadge } from './StatusBadge';
 
 /** Sheet fields that have no input of their own map to the nearest one. */
 const FIELD_FALLBACK: Record<string, string> = {
-  total: 'items.add',
-  subtotal: 'items.add',
-  kind: 'number',
-  'business.website': 'business.website'
+  'business.taxIdLabel': 'business.taxId'
 };
 
 export function Workspace({ presetDocId, heading, lede }: { presetDocId?: string; heading: string; lede: string }) {
@@ -127,7 +124,7 @@ export function Workspace({ presetDocId, heading, lede }: { presetDocId?: string
     });
   }, []);
 
-  if (skeleton) return <WorkspaceSkeleton paper={skeleton} heading={heading} lede={lede} />;
+  if (skeleton) return <WorkspaceSkeleton paper={skeleton.paper} heading={heading} lede={lede} />;
   if (!doc || !business || !sheet) {
     return <div className='h-[calc(100dvh-var(--chrome,52px))] bg-[var(--desk)]' aria-busy='true' />;
   }
@@ -386,7 +383,22 @@ function WorkspaceSkeleton({ paper, heading, lede }: { paper: PaperId; heading: 
   const size = config.papers[paper];
   const bar = 'rounded-full bg-[#ebe8e2]';
   return (
-    <div className='flex flex-col lg:h-[calc(100dvh-var(--chrome,52px))] lg:flex-row' aria-busy='true'>
+    // On phones the loaded form runs past the bottom of the window; so does
+    // the skeleton, so the footer doesn't show and then jump away.
+    <div className='flex flex-col max-lg:min-h-dvh lg:h-[calc(100dvh-var(--chrome,52px))] lg:flex-row' aria-busy='true'>
+      {/* The same Edit/Preview switch as the loaded page, so nothing below it moves. */}
+      <div className='sticky top-[52px] z-20 flex border-b border-border bg-background px-4 py-2 lg:hidden' inert>
+        <Segmented
+          label='View'
+          value='edit'
+          onChange={() => {}}
+          className='w-full [&>button]:flex-1'
+          options={[
+            { value: 'edit', label: 'Edit' },
+            { value: 'preview', label: 'Preview' }
+          ]}
+        />
+      </div>
       <div className='relative w-full shrink-0 border-border bg-background lg:w-[420px] lg:overflow-hidden lg:border-r xl:w-[440px]'>
         <div className='border-b border-border px-5 pt-6 pb-5 sm:px-6'>
           <h1 className='font-serif-display text-[25px] leading-[1.15] tracking-[-0.01em]'>{heading}</h1>
