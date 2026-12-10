@@ -37,7 +37,7 @@
 
 @layer base {
   html {
-    color-scheme: light dark;
+    color-scheme: light;
   }
 
   .using-mouse * {
@@ -137,4 +137,118 @@
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* Fonts: the @font-face rules are generated from src/billfold.config.ts
+   (see fontFaceCss) and inlined by the root route. */
+
+@layer base {
+  body {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ink, #24365a);
+    outline-offset: 2px;
+  }
+}
+
+/* Money and dates line up in columns everywhere. */
+.tnum,
+input[inputmode='decimal'],
+table {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-serif-display {
+  font-family: var(--font-display);
+  font-weight: 400;
+}
+
+/* ─── Invoice sheet ──────────────────────────────────────────────────────── */
+
+.sheet-svg text {
+  font-kerning: none;
+  font-variant-ligatures: none;
+  font-feature-settings: 'tnum' 1, 'liga' 0, 'calt' 0, 'kern' 0;
+  white-space: pre;
+}
+
+.sheet-page {
+  box-shadow:
+    0 0 0 1px rgb(40 32 20 / 0.06),
+    0 1px 2px rgb(40 32 20 / 0.06),
+    0 12px 32px -12px rgb(40 32 20 / 0.18);
+}
+
+.sheet-field {
+  fill: transparent;
+  cursor: text;
+}
+.sheet-field:hover {
+  fill: color-mix(in srgb, var(--ink, #24365a) 7%, transparent);
+  stroke: color-mix(in srgb, var(--ink, #24365a) 35%, transparent);
+  stroke-width: 0.6;
+}
+.sheet-field[data-active='true'] {
+  fill: color-mix(in srgb, var(--ink, #24365a) 9%, transparent);
+  stroke: color-mix(in srgb, var(--ink, #24365a) 55%, transparent);
+  stroke-width: 0.75;
+}
+
+/* A brief highlight on the input a sheet click focused. */
+@keyframes field-flash {
+  from {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink, #24365a) 30%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+.field-flash {
+  animation: field-flash 900ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ─── Print: only the sheet, at true size, one page per sheet page ───────── */
+
+.print-root {
+  display: none;
+}
+
+@media print {
+  html,
+  body {
+    background: #fff !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  body > *:not(.print-root) {
+    display: none !important;
+  }
+  .print-root {
+    display: block !important;
+  }
+  .print-root .sheet-stack {
+    gap: 0 !important;
+  }
+  .print-root .sheet-page {
+    box-shadow: none !important;
+    max-width: none !important;
+    break-after: page;
+    break-inside: avoid;
+  }
+  .print-root .sheet-page:last-child {
+    break-after: auto;
+  }
 }
